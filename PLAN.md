@@ -1,4 +1,4 @@
-# tiecomp (working name): plan
+# tiecomp: plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
 Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display. Phase 4 done and in use. Phases 5 and 6 done in nested and virtual sessions only.
@@ -6,12 +6,12 @@ Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on 
 ## Decided
 
 - Separate program from tiewm; tiewm sends it hints.
+- Name `tiecomp`. Released as 0.6.0 on 2026-11-28.
 
-## Proposed (not yet confirmed)
+## Approach
 
-- Name `tiecomp`.
 - FPC 3.2.2, plain Xlib + GLX. Control panel in Lazarus (`lazbuild --ws=qt5`).
-- picom stays the daily compositor until tiecomp covers the current picom config.
+- picom stayed the daily compositor until tiecomp covered the author's picom config.
 
 ## Programs
 

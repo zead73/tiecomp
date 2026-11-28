@@ -4,16 +4,17 @@
 # signalled by PID only.
 #   TIEWM_NEW  tiewm that keeps workspaces mapped (default ../tiewm/tiewm)
 #   TIEWM_OLD  one that does not (default /usr/bin/tiewm)
-#   COMP_OLD   a tiecomp without the cube (default out/tiecomp-22891d1)
+#   COMP_OLD   a tiecomp without the cube (default out/old/tiecomp)
 cd "$(dirname "$0")/.." || exit 1
 D=${TCTEST_DISPLAY:-:93}
 HERE=$PWD
 O=$HERE/out/cube
 TIEWM_NEW=${TIEWM_NEW:-$HERE/../tiewm/tiewm}
 TIEWM_OLD=${TIEWM_OLD:-/usr/bin/tiewm}
-COMP_OLD=${COMP_OLD:-$HERE/out/tiecomp-22891d1}
+COMP_OLD=${COMP_OLD:-$HERE/out/old/tiecomp}
 XG=$HERE/../tiewm/tools/xgeom
 rm -rf out/cube; mkdir -p $O/cfg
+tests/oldbuild.sh
 [ -e /tmp/.X11-unix/X${D#:} ] && { echo "display $D is in use"; exit 1; }
 PIDS=()
 cleanup() { for p in "${PIDS[@]}"; do kill $p 2>/dev/null; done; wait 2>/dev/null; }

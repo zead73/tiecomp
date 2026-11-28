@@ -1,0 +1,92 @@
+# tiecomp
+
+An X11 compositor written in Free Pascal (FPC 3.2.2, plain Xlib and GLX), with a slider control panel, wobbly windows and a
+desktop cube. It takes the place of picom. It is a companion to [tiewm](https://github.com/zead73/tiewm), but runs under
+other window managers too, without the two effects that need tiewm's help.
+
+Status (tiecomp 0.6.0): new. In use on the author's desktop on one machine (AMD Radeon RX 7600 XT, one 2560x1440 screen).
+Other drivers and several monitors have not been tried on real hardware.
+
+## Features
+
+| Effect | Needs tiewm 0.6.0 or newer |
+|---|---|
+| Compositing of ARGB and shaped windows, vsync, fullscreen bypass | no |
+| Focused / unfocused opacity, dimming, fades | no |
+| Open, close, minimize and restore animations | no |
+| Shadows, rounded corners, dual kawase background blur | no |
+| Per-window rules | no |
+| Wobbly windows while dragging | **yes** |
+| Desktop cube on workspace switch | **yes** |
+
+All values are adjusted live with sliders in the panel, or from a shell.
+
+## Requirements
+
+- An X server with the Composite, Damage, Shape and XFixes extensions.
+- OpenGL 3.3 with `GLX_EXT_texture_from_pixmap`.
+- To build: FPC 3.2.2, the X11 and GL development libraries, and Lazarus with the Qt5 widgetset and `qt5pas` for the panel.
+  On Arch: `fpc lazarus-qt5 qt5pas libxcomposite libxdamage libxfixes libxext mesa`.
+
+There are no distribution packages yet.
+
+## Build and run
+
+```
+./build.sh
+```
+
+This puts `tiecomp` and the panel, `tcpanel`, in `out/`. Only one compositor can run at a time, so stop picom (or whichever
+you use) first, then:
+
+```
+out/tiecomp
+```
+
+```
+out/tcpanel
+```
+
+To start it with your session, run `tools-session/deploy.sh`. It copies both programs and the `tiecomp-session` wrapper to
+`~/.local/bin`, adds an example `rules.conf` if you have none, and restarts a running tiecomp, putting the old build back if
+the new one does not come up. Then point your session's autostart at `~/.local/bin/tiecomp-session` and disable your other
+compositor. The wrapper logs to `~/.local/state/tiecomp/tiecomp.log`.
+
+## Configuration
+
+- **Settings** live in `~/.config/tiecomp/tiecomp.conf`, written by the panel's Save button.
+- **Rules** live in `~/.config/tiecomp/rules.conf`, which is only ever read. See [rules.conf.example](rules.conf.example).
+- **From a shell**, while it is running:
+
+```
+tiecomp --msg list
+tiecomp --msg set inactive_opacity 0.8
+tiecomp --msg save
+tiecomp --msg reload
+```
+
+Set `cube_time`, `wobble` or `blur_strength` to 0 to turn that effect off.
+
+## Testing
+
+The scripts in `tests/` run on private Xvfb or Xephyr displays. Several expect a [tiewm](https://github.com/zead73/tiewm)
+checkout beside this one (`../tiewm`) with its tools built, and use ImageMagick, `wmctrl`, `xprop` and, for the comparisons,
+picom. `tests/trial.sh` is the exception: it swaps a running picom for tiecomp on your real display for 30 seconds.
+
+## Known limits
+
+- Shadows are always black, and a shaped window's shadow follows its rectangle.
+- With several monitors, one cube spans them all.
+- Keyboard moves and resizing do not wobble.
+- Every change redraws the whole screen.
+
+[PLAN.md](PLAN.md) records the design and what each phase did and did not verify.
+
+## Credits
+
+The look and behaviour were matched against [picom](https://github.com/yshui/picom) 13 (MPL-2.0 and MIT). The window
+animations follow picom's presets, and the blur level table and sample pattern are picom's.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

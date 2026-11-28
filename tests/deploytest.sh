@@ -2,7 +2,8 @@
 # deploy.sh on a private HOME and Xvfb: a good build replaces the old one, a
 # broken build is rolled back. The real session is not touched.
 cd "$(dirname "$0")/.." || exit 1
-OLDBUILD=${COMP_OLD:-out/tiecomp-22891d1}
+OLDBUILD=${COMP_OLD:-out/old/tiecomp}
+tests/oldbuild.sh
 [ -x $OLDBUILD ] || { echo "skip: no earlier build at $OLDBUILD"; exit 0; }
 [ -e /tmp/.X11-unix/X94 ] && { echo "display :94 is in use"; exit 1; }
 mkdir -p out; T=$(mktemp -d "$PWD/out/deploytest.XXXXXX")
