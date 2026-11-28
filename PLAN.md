@@ -1,7 +1,7 @@
 # tiecomp (working name): plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done; neither has run on the real display.
+Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display.
 
 ## Decided
 
@@ -172,7 +172,15 @@ LXQt apps in Xephyr :3).
   (`freeze P`, debug only), fades, no bypass mid-animation, and the real tiewm's open, hide, show,
   workspace and close events. `tests/run.sh` (84) runs with every effect off.
 - Nested tiewm with the LXQt apps, by eye: all behave as under picom, contents intact.
-- Not measured: frame rate and vsync (software GL only). The copy costs one texture per window.
+- Real display trial (RX 7600 XT, 2560x1440, 2026-11-27): 12-13 frames per 0.2 s animation and 15 per
+  0.25 s, so frames are paced at 60 Hz. Copying works for both window depths. Tearing and load
+  with video or games are still unmeasured. The copy costs one texture per window.
+
+## trial.sh failure (2026-11-27)
+
+After the phase 3 trial, picom was not running; the script's restart step had not run. Cause not
+confirmed (likely the terminal running it was closed). `trial.sh` now does the swap in its own
+session, so closing the terminal cannot stop it; `tests/trialtest.sh` checks that on Xvfb.
 
 ## Safety and testing
 
