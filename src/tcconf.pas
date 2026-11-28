@@ -9,7 +9,9 @@ interface
 
 type
   TSettingId = (siActiveOpacity, siInactiveOpacity, siFadeTime, siOpenTime, siOpenScale, siCloseTime,
-    siCloseScale, siShowTime, siHideTime, siWobble, siStiffness, siFriction);
+    siCloseScale, siShowTime, siHideTime, siWobble, siStiffness, siFriction,
+    siDim, siCorner, siShadowRadius, siShadowOpacity, siShadowX, siShadowY, siBlur,
+    siCubeTime, siCubeZoom);
 
   TSetting = record
     Name: string;
@@ -31,7 +33,17 @@ const
     (Name: 'hide_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.25; Descr: 'Minimize slide time (s)'),
     (Name: 'wobble';           Min: 0;  Max: 1;   Step: 0.05; Default: 1;   Descr: 'Wobbly windows: amount'),
     (Name: 'wobble_stiffness'; Min: 20; Max: 400; Step: 5;    Default: 120; Descr: 'Wobble stiffness'),
-    (Name: 'wobble_friction';  Min: 2;  Max: 30;  Step: 0.5;  Default: 8;   Descr: 'Wobble friction'));
+    (Name: 'wobble_friction';  Min: 2;  Max: 30;  Step: 0.5;  Default: 8;   Descr: 'Wobble friction'),
+    (Name: 'inactive_dim';    Min: 0;   Max: 0.9; Step: 0.01; Default: 0.15; Descr: 'Dim unfocused windows'),
+    (Name: 'corner_radius';   Min: 0;   Max: 40;  Step: 1;    Default: 12;   Descr: 'Rounded corner radius'),
+    (Name: 'shadow_radius';   Min: 0;   Max: 60;  Step: 1;    Default: 20;   Descr: 'Shadow size (0 = off)'),
+    (Name: 'shadow_opacity';  Min: 0;   Max: 1;   Step: 0.01; Default: 0.6;  Descr: 'Shadow darkness'),
+    (Name: 'shadow_offset_x'; Min: -60; Max: 60;  Step: 1;    Default: 0;    Descr: 'Shadow offset across'),
+    (Name: 'shadow_offset_y'; Min: -60; Max: 60;  Step: 1;    Default: 0;    Descr: 'Shadow offset down'),
+    (Name: 'blur_strength';   Min: 0;   Max: 10;  Step: 1;    Default: 3;    Descr: 'Background blur (0 = off)'),
+    { needs a window manager that keeps other workspaces mapped; 0 = plain switch }
+    (Name: 'cube_time';       Min: 0;   Max: 3;   Step: 0.05; Default: 0.5;  Descr: 'Desktop cube turn time (s)'),
+    (Name: 'cube_zoom';       Min: 0;   Max: 0.5; Step: 0.01; Default: 0.2;  Descr: 'Cube: pull back while turning'));
 
 var
   Values: array[TSettingId] of Double;

@@ -1,8 +1,9 @@
 program tiecomp;
 
 { tiecomp: an X11 compositor. Draws the screen with ARGB and shaped windows,
-  vsync, fullscreen bypass, focus opacity, fades, window animations and
-  wobbly windows, adjusted live over a socket.
+  vsync, fullscreen bypass, focus opacity, fades, window animations, wobbly
+  windows, shadows, rounded corners, blur and a desktop cube, adjusted live
+  over a socket.
 
     tiecomp                    run as the compositor
     tiecomp --msg COMMAND...   send one command to the running one
@@ -11,11 +12,11 @@ program tiecomp;
 {$mode objfpc}{$H+}
 
 uses
-  ctypes, SysUtils, Math, BaseUnix, x, xlib, tcxext, tcwins, tcrender, tclog,
-  tcconf, tcsock, tcanim, tcwobble;
+  ctypes, SysUtils, Math, BaseUnix, x, xlib, xatom, tcxext, tcwins, tcrender, tclog,
+  tcconf, tcsock, tcanim, tcwobble, tcrules;
 
 const
-  Version = '0.4.0';
+  Version = '0.6.0';
   BypassDelay = 300;       { ms a window must stay fullscreen before unredirecting }
   WatchdogSeconds = 5;     { SIGALRM kills a hung compositor, freeing the screen }
   UnmapGrace = 20;         { ms given the window manager to say why it unmapped }
@@ -36,12 +37,27 @@ type
     FullSince: QWord;      { 0 = nothing fullscreen on top }
     Server: TServer;
     ActiveAtom, ClientsAtom, MoveAtom, OpacityAtom: TAtom;
+    CurDeskAtom, NumDeskAtom, WinDeskAtom, KeepAtom, CubeAtom: TAtom;
+    CurDesk, NumDesk: Integer;
+    KeepWm: TWindow;       { the window manager's check window while it keeps
+                             other workspaces mapped, else None }
+    CubeOn: Boolean;
+    CubeFrom, CubeSteps, CubeFrames: Integer;
+    CubeStart: QWord;
+    CubeAdvertised: Boolean;
     ActiveTop: TWindow;    { root child holding the focused window }
     FocusStale: Boolean;
     Animating: Boolean;    { something is moving: keep painting }
     Waiting: Boolean;      { an unmap is not yet classified }
     Frozen: Double;        { debugging: hold animations at this progress, or -1 }
+    function CubeAt: Double;
     function OnCommand(const Line: string): string;
+    function RootValue(Atom: TAtom; Default: Integer): Integer;
+    procedure ReadKeep;
+    procedure Advertise(Want: Boolean);
+    function Shown: Integer;
+    function Elsewhere(W: TWin): Boolean;
+    procedure SwitchedDesktop;
     procedure MoveHint(var Ev: TXClientMessageEvent);
     procedure Configured(var Ev: TXConfigureEvent);
     procedure RunWobble(W: TWin; Millis: Double);
@@ -107,7 +123,101 @@ begin
     Exit('ok'#10);
   end;
   Result := Command(Line, Changed);
-  if Changed then Dirty := True;
+  if Trim(Line) = 'reload' then
+  begin
+    LoadRules;
+    Wins.KindsStale;
+    FocusStale := True;
+  end;
+  if Changed then
+  begin
+    Dirty := True;
+    if (Values[siCubeTime] > 0) <> CubeAdvertised then Advertise(Values[siCubeTime] > 0);
+  end;
+end;
+
+function TApp.RootValue(Atom: TAtom; Default: Integer): Integer;
+var
+  AType: TAtom;
+  AFormat: cint;
+  N, After: culong;
+  Data: PByte;
+begin
+  Result := Default;
+  Data := nil;
+  if (XGetWindowProperty(Dpy, Root, Atom, 0, 1, False, AnyPropertyType, @AType, @AFormat, @N, @After,
+      @Data) = Success) and (Data <> nil) then
+  begin
+    if (AFormat = 32) and (N >= 1) then Result := PCULong(Data)^ and $FFFFFFFF;
+    XFree(Data);
+  end;
+end;
+
+{ tiewm names its check window; a stale property left by a crash names one
+  that no longer exists }
+procedure TApp.ReadKeep;
+var
+  A: TXWindowAttributes;
+begin
+  KeepWm := RootValue(KeepAtom, 0);
+  if (KeepWm <> None) and (XGetWindowAttributes(Dpy, KeepWm, @A) = 0) then KeepWm := None;
+  Dirty := True;
+end;
+
+{ Asks the window manager to keep other workspaces mapped (for the cube), or
+  to stop. Sent only once we are ready to leave them out of the screen. }
+procedure TApp.Advertise(Want: Boolean);
+var
+  Value: culong;
+  E: TXEvent;
+begin
+  CubeAdvertised := Want;
+  Value := Ord(Want);
+  XChangeProperty(Dpy, Owner, CubeAtom, XA_CARDINAL, 32, PropModeReplace, @Value, 1);
+  FillChar(E, SizeOf(E), 0);
+  E.xclient._type := ClientMessage;
+  E.xclient.window := Root;
+  E.xclient.message_type := CubeAtom;
+  E.xclient.format := 32;
+  E.xclient.data.l[0] := Owner;
+  XSendEvent(Dpy, Root, False, SubstructureRedirectMask or SubstructureNotifyMask, @E);
+  XFlush(Dpy);
+end;
+
+{ The workspace to draw, or -1 when there is nothing to leave out }
+function TApp.Shown: Integer;
+begin
+  if KeepWm = None then Result := -1 else Result := CurDesk;
+end;
+
+function TApp.Elsewhere(W: TWin): Boolean;
+begin
+  Result := (KeepWm <> None) and W.Mapped and (W.Desktop >= 0) and (W.Desktop <> CurDesk);
+end;
+
+procedure TApp.SwitchedDesktop;
+var
+  Old, Steps: Integer;
+begin
+  Old := CurDesk;
+  NumDesk := Max(1, RootValue(NumDeskAtom, 1));
+  CurDesk := RootValue(CurDeskAtom, 0);
+  if CurDesk = Old then Exit;
+  Dirty := True;
+  if (KeepWm = None) or (Values[siCubeTime] <= 0) or not Redirected or (NumDesk < 2)
+    or (Old >= NumDesk) or (CurDesk >= NumDesk) then
+  begin
+    CubeOn := False;
+    Exit;
+  end;
+  { the short way round }
+  Steps := ((CurDesk - Old) mod NumDesk + NumDesk) mod NumDesk;
+  if Steps > NumDesk div 2 then Steps := Steps - NumDesk;
+  CubeFrom := Old;
+  CubeSteps := Steps;
+  CubeStart := GetTickCount64;
+  CubeFrames := 0;
+  CubeOn := True;
 end;
 
 { tiewm telling us a drag started or ended (see _TIECOMP_S<screen>) }
@@ -211,6 +321,13 @@ begin
   end;
 end;
 
+function TApp.CubeAt: Double;
+begin
+  if Frozen >= 0 then Result := Frozen
+  else if Values[siCubeTime] <= 0 then Result := 1
+  else Result := Min(1, (GetTickCount64 - CubeStart) / (Values[siCubeTime] * 1000));
+end;
+
 { Advances every animation and fade to now }
 procedure TApp.Animate;
 var
@@ -222,6 +339,21 @@ begin
   Now := GetTickCount64;
   Animating := False;
   Waiting := False;
+  if CubeOn then
+  begin
+    if CubeAt >= 1 then
+    begin
+      Debug(Format('cube: %d frames in %d ms', [CubeFrames, GetTickCount64 - CubeStart]));
+      CubeOn := False;
+      Render.DropFaces;
+      Dirty := True;
+    end
+    else if Frozen < 0 then
+    begin
+      Animating := True;
+      Dirty := True;
+    end;
+  end;
   for I := Wins.Count - 1 downto 0 do
   begin
     W := Wins.At(I);
@@ -312,6 +444,13 @@ var
   Wanted: Double;
 begin
   Render.KeepCopies := (Values[siCloseTime] > 0) or (Values[siHideTime] > 0);
+  Render.Style.Corner := Values[siCorner];
+  Render.Style.ShadowRadius := Values[siShadowRadius];
+  Render.Style.ShadowOpacity := Values[siShadowOpacity];
+  Render.Style.ShadowX := Values[siShadowX];
+  Render.Style.ShadowY := Values[siShadowY];
+  Render.Style.Dim := Values[siDim];
+  Render.Style.Blur := Round(Values[siBlur]);
   if FocusStale then
   begin
     FocusStale := False;
@@ -333,9 +472,11 @@ begin
     { a window's own opacity replaces the focus settings: tray icon holders
       and the like make themselves invisible this way }
     if W.OwnOpacity >= 0 then Wanted := W.OwnOpacity
+    else if W.Style.Opacity >= 0 then Wanted := W.Style.Opacity
     else if not W.Fades then Wanted := 1
     else if W.Id = ActiveTop then Wanted := Values[siActiveOpacity]
     else Wanted := Values[siInactiveOpacity];
+    W.Dimmed := W.Fades and (W.Id <> ActiveTop);
     if not W.Seen then
     begin
       { a newly mapped window starts where it belongs: opening animates it }
@@ -392,6 +533,11 @@ begin
   XSetSelectionOwner(Dpy, XInternAtom(Dpy, PChar('_TIECOMP_S' + IntToStr(Scr)), False), Owner, CurrentTime);
   MoveAtom := XInternAtom(Dpy, '_TIECOMP_MOVE', False);
   OpacityAtom := XInternAtom(Dpy, '_NET_WM_WINDOW_OPACITY', False);
+  CurDeskAtom := XInternAtom(Dpy, '_NET_CURRENT_DESKTOP', False);
+  NumDeskAtom := XInternAtom(Dpy, '_NET_NUMBER_OF_DESKTOPS', False);
+  WinDeskAtom := XInternAtom(Dpy, '_NET_WM_DESKTOP', False);
+  KeepAtom := XInternAtom(Dpy, '_TIEWM_KEEPS_MAPPED', False);
+  CubeAtom := XInternAtom(Dpy, '_TIECOMP_CUBE', False);
 
   XCompositeRedirectSubwindows(Dpy, Root, CompositeRedirectManual);
   Redirected := True;
@@ -405,9 +551,15 @@ begin
   Dirty := True;
   Frozen := -1;
   LoadConfig;
+  LoadRules;
   { only now that this display is ours may a leftover socket be replaced }
   Server := TServer.Create(SocketPath, @OnCommand);
   if not Server.Listening then Log('no control socket (is XDG_RUNTIME_DIR set?)');
+  NumDesk := Max(1, RootValue(NumDeskAtom, 1));
+  CurDesk := RootValue(CurDeskAtom, 0);
+  ReadKeep;
+  { redirected and watching: now other workspaces may be left mapped }
+  Advertise(Values[siCubeTime] > 0);
   Log(Format('%s running on %dx%d', [Version, Width, Height]));
 end;
 
@@ -422,7 +574,7 @@ begin
     if W <> nil then
     begin
       W.TexStale := True;
-      if W.Mapped then Dirty := True;
+      if W.Mapped and (CubeOn or not Elsewhere(W)) then Dirty := True;
       { while bypassed nothing is painted, so re-arm the report here }
       if not Redirected then XDamageSubtract(Dpy, W.Damage, None, None);
     end;
@@ -443,7 +595,10 @@ begin
       if (Ev.xcreatewindow.parent = Root) and (Ev.xcreatewindow.window <> Owner) then
         Wins.Add(Ev.xcreatewindow.window);
     DestroyNotify:
-      Wins.Remove(Ev.xdestroywindow.window, True);
+      begin
+        if (KeepWm <> None) and (Ev.xdestroywindow.window = KeepWm) then KeepWm := None;
+        Wins.Remove(Ev.xdestroywindow.window, True);
+      end;
     ReparentNotify:
       if Ev.xreparent.parent = Root then Wins.Add(Ev.xreparent.window)
       else Wins.Remove(Ev.xreparent.window, False);
@@ -476,11 +631,18 @@ begin
       begin
         if Ev.xproperty.window <> Root then
         begin
-          if Ev.xproperty.atom <> OpacityAtom then Exit;
-          W := Wins.Find(Ev.xproperty.window);
+          if Ev.xproperty.atom = OpacityAtom then W := Wins.Find(Ev.xproperty.window)
+          else if Ev.xproperty.atom = WinDeskAtom then
+          begin
+            W := Wins.ByClient(Ev.xproperty.window);
+            if W = nil then W := Wins.Find(Ev.xproperty.window);
+          end
+          else Exit;
           if W = nil then Exit;
           W.KindStale := True;
         end
+        else if Ev.xproperty.atom = CurDeskAtom then SwitchedDesktop
+        else if Ev.xproperty.atom = KeepAtom then ReadKeep
         else
         if (Ev.xproperty.atom = ActiveAtom) or (Ev.xproperty.atom = ClientsAtom) then
         begin
@@ -517,9 +679,12 @@ begin
     W := Wins.At(I);
     if W.InputOnly or not W.Visible then Continue;
     if (W.X >= Width) or (W.Y >= Height) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0) then Continue;
+    { another workspace's window above everything of ours: the server would
+      show it the moment we stopped redirecting }
+    if Elsewhere(W) then Exit(False);
     if not W.Mapped or (W.Anim.Kind <> akNone) or W.Wobble.Active then Exit(False);
     if W.ShapeStale then Wins.RefreshShape(W);
-    Exit((W.Depth <> 32) and (W.Opacity >= 1) and not W.Shaped and (W.X <= 0) and (W.Y <= 0)
+    Exit((W.Depth <> 32) and (W.Opacity >= 1) and not (W.Dimmed and (Values[siDim] > 0)) and not W.Shaped and (W.X <= 0) and (W.Y <= 0)
       and (W.X + W.OuterW >= Width) and (W.Y + W.OuterH >= Height));
   end;
   Result := False;
@@ -529,7 +694,7 @@ procedure TApp.UpdateBypass;
 var
   I: Integer;
 begin
-  if not TopIsFullscreen then
+  if CubeOn or not TopIsFullscreen then
   begin
     FullSince := 0;
     if Redirected then Exit;
@@ -589,7 +754,13 @@ begin
     begin
       Dirty := False;
       Painted := GetTickCount64;
-      Render.Paint(Wins);    { blocks for vsync, which paces the loop }
+      { either call blocks for vsync, which paces the loop }
+      if CubeOn then
+      begin
+        Render.PaintCube(Wins, CubeFrom, CubeSteps, NumDesk, CubeAt, Values[siCubeZoom]);
+        Inc(CubeFrames);
+      end
+      else Render.Paint(Wins, Shown);
       { without working vsync an animation must not spin the processor }
       if Animating and (GetTickCount64 - Painted < 4) then Sleep(4);
       Continue;
@@ -612,6 +783,13 @@ procedure TApp.Stop;
 var
   I: Integer;
 begin
+  if CubeAdvertised then
+  begin
+    { have the other workspaces unmapped while we still hide them }
+    Advertise(False);
+    XSync(Dpy, 0);
+    Sleep(150);
+  end;
   Server.Free;
   for I := 0 to Wins.Count - 1 do Render.Forget(Wins.At(I));
   Render.Free;

@@ -50,6 +50,7 @@ tell() { local name=$1; shift; echo "$*" >&${IN[$name]}; }
 mkdir -p $O/cfg
 printf '%s_time = 0\n' fade open close show hide >$TIECOMP_CONFIG
 echo 'wobble = 0' >>$TIECOMP_CONFIG
+printf '%s = 0\n' inactive_dim corner_radius shadow_radius blur_strength cube_time >>$TIECOMP_CONFIG
 comp() {
   TIECOMP_DEBUG=1 out/tiecomp >$O/$1.log 2>&1 &
   TC=$!

@@ -1,7 +1,7 @@
 # tiecomp (working name): plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display. Phase 4 done in nested sessions only.
+Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display. Phase 4 done and in use. Phases 5 and 6 done in nested and virtual sessions only.
 
 ## Decided
 
@@ -43,17 +43,19 @@ Client messages to the selection owner:
 
 Keyboard moves send nothing. Window positions during a move come from ordinary `ConfigureNotify`.
 
-### Off-desktop windows (needed for the cube)
+### Other workspaces (the cube)
 
-Today `ApplyVisibility` (`twwm.pas`) unmaps frames on other desktops, so they have no pixmap.
-While tiecomp runs:
+Negotiated, so that any pairing of old and new programs is safe:
 
-- keep those frames mapped, with an empty XShape input region so they cannot be clicked;
-- tiecomp does not draw them except on a cube face (it compares `_NET_WM_DESKTOP` to the current one);
-- if tiecomp exits or crashes, redirection ends and every mapped window would appear at once, so
-  tiewm must watch the selection (XFixes) and unmap them again, restoring input shapes.
+1. tiecomp, once redirected and watching, puts `_TIECOMP_CUBE` = 1 on its selection window (0 when
+   `cube_time` is 0) and sends a `_TIECOMP_CUBE` client message to the root.
+2. tiewm then keeps the frames of other workspaces mapped, with an empty input shape, and sets
+   `_TIEWM_KEEPS_MAPPED` (its check window) on the root.
+3. Only while that property names a live window does tiecomp leave out other workspaces' windows
+   (by `_NET_WM_DESKTOP` on the client) and turn a cube on a `_NET_CURRENT_DESKTOP` change.
+4. tiewm unmaps them again when the value becomes 0 or the selection window is destroyed, which
+   covers `kill -9`. tiecomp sends 0 before a clean exit.
 
-To check: focus cycling, focus-follows and the panel's pager with mapped off-desktop windows.
 Minimized windows stay unmapped.
 
 ## Control socket
@@ -211,6 +213,49 @@ session, so closing the terminal cannot stop it; `tests/trialtest.sh` checks tha
 `_NET_WM_WINDOW_OPACITY` is honoured on root children (as picom by default; not on clients inside
 frames) and replaces the focus settings. Without it, lxqt-panel's 128x128 holder for the
 nm-applet tray icon, which sets 0, showed as a square at the top left.
+
+## Phase 6 results (2026-11-27)
+
+Shadows, rounded corners (with picom's edge band from `_NET_FRAME_EXTENTS`), inactive dim, opacity
+and exclusion rules, dual kawase blur. Matched to picom 13, not to its documentation:
+
+- shadow offset 0 places the shadow's corner at the window's corner, so it falls down and right;
+- every window is rounded except fullscreen ones; every window but the desktop casts a shadow;
+- dim = `inactive_dim` x window opacity, for the same kinds that fade;
+- an opacity rule applies focused or not; invisible windows get no shadow or blur.
+
+Rules are in `rules.conf` beside the config (`rules.conf.example` mirrors the picom config); `save`
+never touches it. Shadow colour is always black. A shaped window's shadow follows its rectangle,
+not its shape.
+
+Checks: `tests/look.sh` (12; same scene under picom and tiecomp, at most 29 of 700000 pixels
+differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ without a menu open). Not run on the GPU.
+
+## Phase 5 results (2026-11-27)
+
+- Desktop cube: each workspace on the way is drawn into a texture and the textures are the sides of
+  a prism with as many sides as workspaces (at least 3). It turns the short way. Docks, the desktop
+  and sticky windows appear on every side. Settings `cube_time` (0 = plain switch) and `cube_zoom`.
+- With the cube on, switching workspace no longer plays the hide and show slides. With `cube_time`
+  0, tiewm unmaps as before and the slides return.
+- Windows on other workspaces keep running and drawing while the cube is on.
+- No bypass while turning. A switch from an unredirected fullscreen window is instant. A second
+  switch mid-turn starts a new turn from the previous target.
+- `tests/cube.sh` (39 checks, Xvfb :93): exact frames at 0, 50 and 100 %, moves between workspaces,
+  either start order, `kill -9`, clean exit, and old/new pairings of tiewm and tiecomp. tiewm's `wmtest.sh` section 47; 354/354.
+- One screen only was tried; with several monitors the cube spans them all.
+- Not run on the GPU, and its cost at 2560x1440 is unmeasured.
+
+## Deploying phases 5 and 6
+
+1. `./build.sh && tools-session/deploy.sh`: installs and restarts the session's tiecomp (phase 6
+   and the first GPU run of these phases). It rolls back by itself if the new build does not come up,
+   and keeps `~/.local/bin/tiecomp.prev`. `tests/deploytest.sh` checks it.
+2. Later, for the cube: commit tiewm's branch, run its `packaging/arch/build.sh`, `pacman -U` the
+   package, log in again. The tiewm packaged on 2026-11-27 (wobble, no cube) is saved in
+   `../tiewm/dist/*.pkg.tar.zst.949908d`, the 0.5.1 release in `*.released`.
+
+Either order is safe (tests/cube.sh); this one changes one thing at a time.
 
 ## Safety and testing
 

@@ -9,7 +9,7 @@ unit tcwins;
 interface
 
 uses
-  SysUtils, Classes, ctypes, x, xlib, tcxext, tcanim, tcwobble;
+  SysUtils, Classes, ctypes, x, xlib, tcxext, tcanim, tcwobble, tcrules;
 
 type
   TWin = class
@@ -34,6 +34,10 @@ type
     KindStale: Boolean;
     Fades: Boolean;       { subject to the focus opacity settings }
     OwnOpacity: Double;   { _NET_WM_WINDOW_OPACITY, or -1 if the window has none }
+    Style: TWindowStyle;  { from rules.conf }
+    Dimmed: Boolean;      { unfocused, of a kind that dims }
+    Rim: Integer;         { width of the band rounded corners paint along the edge }
+    Desktop: Integer;     { the workspace it is on; -1 = on every one }
     Opacity: Single;      { set before painting: focus opacity, faded, times animation }
     Client: TWindow;      { the window carrying WM_STATE, or this one }
     { a copy of the contents, which outlives what the server does on unmap }
@@ -79,6 +83,7 @@ type
     procedure Remove(Id: TWindow; Destroyed: Boolean);
     procedure Discard(W: TWin);
     function IsManaged(W: TWin): Boolean;
+    function ByClient(Id: TWindow): TWin;
     procedure MapWin(Id: TWindow);
     procedure UnmapWin(Id: TWindow);
     procedure ClientMapped(Id: TWindow; Mapped: Boolean);
@@ -185,6 +190,8 @@ begin
   W.Cur := Rest;
   W.Client := Id;
   W.OwnOpacity := -1;
+  W.Desktop := -1;
+  W.Style := StyleFor('', '');
   XSelectInput(FDpy, Id, PropertyChangeMask);    { to follow its opacity }
   if not W.InputOnly then
   begin
@@ -437,6 +444,51 @@ var
     XFree(Data);
   end;
 
+  { the narrowest of the left, right and bottom frame the manager drew }
+  function FrameWidth(Id: TWindow): Integer;
+  var
+    AType: TAtom;
+    AFormat: cint;
+    N, After: culong;
+    Data: PByte;
+    E: PCULong;
+  begin
+    Result := 0;
+    Data := nil;
+    if (XGetWindowProperty(FDpy, Id, XInternAtom(FDpy, '_NET_FRAME_EXTENTS', False), 0, 4, False,
+        AnyPropertyType, @AType, @AFormat, @N, @After, @Data) <> Success) or (Data = nil) then Exit;
+    if (AFormat = 32) and (N = 4) then
+    begin
+      E := PCULong(Data);      { left, right, top, bottom }
+      Result := E[0];
+      if Integer(E[1]) < Result then Result := E[1];
+      if Integer(E[3]) < Result then Result := E[3];
+    end;
+    XFree(Data);
+  end;
+
+  { the second string of WM_CLASS }
+  function ClassOf(Id: TWindow): string;
+  var
+    AType: TAtom;
+    AFormat: cint;
+    N, After: culong;
+    Data: PByte;
+    First: Integer;
+  begin
+    Result := '';
+    Data := nil;
+    if (XGetWindowProperty(FDpy, Id, XInternAtom(FDpy, 'WM_CLASS', False), 0, 256, False, AnyPropertyType,
+        @AType, @AFormat, @N, @After, @Data) <> Success) or (Data = nil) then Exit;
+    if AFormat = 8 then
+    begin
+      { Xlib adds a terminator, so reading past either string is safe }
+      First := StrLen(PAnsiChar(Data));
+      if First < Integer(N) then Result := StrPas(PAnsiChar(Data) + First + 1);
+    end;
+    XFree(Data);
+  end;
+
   { an untyped, managed transient counts as a dialog }
   function IsTransient(Id: TWindow): Boolean;
   var
@@ -462,8 +514,15 @@ begin
   Client := Search(W.Id, 3);
   if Client = None then Client := W.Id;
   W.Client := Client;
-  if Client <> W.Id then XSelectInput(FDpy, Client, StructureNotifyMask);
+  { one call: selecting replaces whatever was selected on the window before }
+  if Client <> W.Id then XSelectInput(FDpy, Client, StructureNotifyMask or PropertyChangeMask);
+  W.Desktop := -1;
+  if FirstValue(Client, XInternAtom(FDpy, '_NET_WM_DESKTOP', False), Value) and ((Value and $FFFFFFFF) <> $FFFFFFFF) then
+    W.Desktop := Value;
   Kind := KnownType(Client);
+  W.Style := StyleFor(ClassOf(Client), Kind);
+  W.Rim := W.Border;
+  if W.Rim = 0 then W.Rim := FrameWidth(Client);
   if Kind = '' then W.Fades := not IsTransient(Client)
   else W.Fades := (Kind = 'NORMAL') or (Kind = 'UTILITY');
 end;
@@ -505,6 +564,15 @@ begin
     Result := (AFormat = 32) and (N >= 1) and (PCULong(Data)^ <> 0);
     XFree(Data);
   end;
+end;
+
+function TWinList.ByClient(Id: TWindow): TWin;
+var
+  I: Integer;
+begin
+  for I := 0 to FList.Count - 1 do
+    if (At(I).Client = Id) and not At(I).Gone then Exit(At(I));
+  Result := nil;
 end;
 
 end.

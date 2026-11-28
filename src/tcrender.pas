@@ -9,13 +9,19 @@ unit tcrender;
 interface
 
 uses
-  SysUtils, ctypes, x, xlib, xutil, xatom, gl, glext, glx, tcxext, tcwins, tcanim, tcwobble, tclog;
+  SysUtils, Math, ctypes, x, xlib, xutil, xatom, gl, glext, glx, tcxext, tcwins, tcanim, tcwobble, tcrules, tclog;
 
 type
   TPixConfig = record
     Looked, Found, YInverted: Boolean;
     Config: TGLXFBConfig;
     Format: cint;
+  end;
+
+  { the look, set from the settings before painting }
+  TStyle = record
+    Corner, ShadowRadius, ShadowOpacity, ShadowX, ShadowY, Dim: Double;
+    Blur: Integer;
   end;
 
   TRenderer = class
@@ -27,6 +33,14 @@ type
     FWidth, FHeight: Integer;
     FProg, FVao, FVbo: GLuint;
     uScreen, uRect, uSub, uFlip, uAlpha, uOpacity, uAnim, uWobbly, uNodes: GLint;
+    uMode, uCorner, uDim, uShadow, uShadowAlpha, uRim: GLint;
+    FDownProg, FUpProg: GLuint;
+    uDownSize, uDownStep, uUpSize, uUpStep, uDownRect, uUpRect: GLint;
+    FCubeProg: GLuint;
+    uAngle, uApothem, uDist, uScale, uExtent, uShade: GLint;
+    FFaceTex, FFaceFbo: array of GLuint;
+    FLevelTex, FLevelFbo: array[0..5] of GLuint;
+    FLevelW, FLevelH: array[0..5] of Integer;
     FRead: GLuint;           { framebuffer the contents are copied through }
     FCopyReported: array[Boolean] of Boolean;   { by "has alpha" }
     FVerts: Integer;
@@ -39,6 +53,12 @@ type
     procedure ClickThrough(W: TWindow);
     procedure MakeOutput;
     procedure MakeProgram;
+    function Link(VertexCode, FragmentCode: PChar): GLuint;
+    procedure MakeLevels;
+    procedure BlurBehind(X0, Y0, X1, Y1: Integer; Target: GLuint);
+    procedure Pieces(W: TWin; Width, Height: Integer);
+    procedure DrawScene(Wins: TWinList; Target: GLuint; Desk: Integer);
+    procedure MakeFaces(Count: Integer);
     procedure MakeMesh(Cells: Integer; out Vao, Vbo: GLuint; out Verts: Integer);
     function PixConfig(Depth: Integer): TPixConfig;
     procedure DropPixmap(W: TWin);
@@ -54,7 +74,12 @@ type
     function IsWallpaperProperty(A: TAtom): Boolean;
   public
     KeepCopies: Boolean;     { some effect draws windows after they unmap }
-    procedure Paint(Wins: TWinList);
+    Style: TStyle;
+    { Desk >= 0 leaves out windows of other workspaces }
+    procedure Paint(Wins: TWinList; Desk: Integer);
+    { the turn from one workspace to another, Steps faces on (negative: back) }
+    procedure PaintCube(Wins: TWinList; From, Steps, Desks: Integer; Progress, Zoom: Double);
+    procedure DropFaces;
     procedure Show;
     procedure Hide;
     destructor Destroy; override;
@@ -103,21 +128,169 @@ const
     '  gl_Position = vec4(s.x * 2.0 - 1.0, 1.0 - s.y * 2.0, 0.0, 1.0);'#10 +
     '}'#10;
 
-  { X ARGB contents are premultiplied, so opacity scales all four channels }
+  { Three jobs, by uMode: 0 a window, 1 its shadow, 2 the blurred background
+    behind it. X ARGB contents are premultiplied, so opacity scales all four
+    channels. Positions are in the window's own pixels, so rounded corners
+    follow it when it is scaled or wobbles. }
   FragmentSrc: PChar =
     '#version 330'#10 +
     'uniform sampler2D uTex;'#10 +
+    'uniform int uMode;'#10 +
     'uniform bool uFlip;'#10 +
     'uniform bool uAlpha;'#10 +
     'uniform float uOpacity;'#10 +
+    'uniform float uDim;'#10 +
+    'uniform float uCorner;'#10 +
+    'uniform float uRim;'#10 +                     { band along the edge, pixels }
+    'uniform vec4 uRect;'#10 +
+    'uniform vec2 uScreen;'#10 +
+    'uniform vec4 uShadow;'#10 +                   { radius, sigma, offset x y }
+    'uniform float uShadowAlpha;'#10 +
     'in vec2 vTex;'#10 +
     'out vec4 colour;'#10 +
+    { distance outside the rounded window, and how much of the pixel is inside }
+    'float outline(vec2 p, vec2 size) {'#10 +
+    '  vec2 q = abs(p - size * 0.5) - size * 0.5 + uCorner;'#10 +
+    '  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - uCorner;'#10 +
+    '}'#10 +
+    'float inside(vec2 p, vec2 size) { return clamp(0.5 - outline(p, size), 0.0, 1.0); }'#10 +
+    'vec2 erf2(vec2 x) {'#10 +
+    '  vec2 s = sign(x), a = abs(x);'#10 +
+    '  x = 1.0 + (0.278393 + (0.230389 + 0.078108 * a * a) * a) * a;'#10 +
+    '  x *= x;'#10 +
+    '  return s - s / (x * x);'#10 +
+    '}'#10 +
+    'float bell(float x, float s) { return exp(-x * x / (2.0 * s * s)) / (2.5066283 * s); }'#10 +
+    { a rounded box blurred by a gaussian: exact across, summed down }
+    'float across(float x, float y, float s, float r, vec2 half_) {'#10 +
+    '  float d = min(half_.y - r - abs(y), 0.0);'#10 +
+    '  float w = half_.x - r + sqrt(max(0.0, r * r - d * d));'#10 +
+    '  vec2 i = 0.5 + 0.5 * erf2((x + vec2(-w, w)) * (0.70710678 / s));'#10 +
+    '  return i.y - i.x;'#10 +
+    '}'#10 +
+    'float blurred(vec2 p, vec2 size, float s, float r) {'#10 +
+    '  vec2 half_ = size * 0.5;'#10 +
+    '  p -= half_;'#10 +
+    '  float lo = clamp(-3.0 * s, p.y - half_.y, p.y + half_.y);'#10 +
+    '  float hi = clamp(3.0 * s, p.y - half_.y, p.y + half_.y);'#10 +
+    '  float step_ = (hi - lo) / 8.0, y = lo + step_ * 0.5, v = 0.0;'#10 +
+    '  for (int i = 0; i < 8; i++) { v += across(p.x, p.y - y, s, r, half_) * bell(y, s) * step_; y += step_; }'#10 +
+    '  return v;'#10 +
+    '}'#10 +
     'void main() {'#10 +
-    '  vec2 t = uFlip ? vec2(vTex.x, 1.0 - vTex.y) : vTex;'#10 +
-    '  vec4 c = texture(uTex, t);'#10 +
-    '  if (!uAlpha) c.a = 1.0;'#10 +
-    '  colour = c * uOpacity;'#10 +
+    '  vec2 p = vTex * uRect.zw;'#10 +
+    '  if (uMode == 1) {'#10 +                      { cut out under the window itself }
+    '    float under = inside(p, uRect.zw);'#10 +
+    '    if (under >= 1.0) discard;'#10 +           { most of the quad: skip the sums }
+    '    float a = blurred(p - uShadow.zw - uShadow.xx, uRect.zw, uShadow.y, uCorner);'#10 +
+    '    colour = vec4(0.0, 0.0, 0.0, a * uShadowAlpha * (1.0 - under));'#10 +
+    '    return;'#10 +
+    '  }'#10 +
+    '  vec4 c;'#10 +
+    '  if (uMode == 2) c = vec4(texture(uTex, gl_FragCoord.xy / uScreen).rgb, 1.0);'#10 +
+    '  else {'#10 +
+    '    c = texture(uTex, uFlip ? vec2(vTex.x, 1.0 - vTex.y) : vTex);'#10 +
+    '    if (!uAlpha) c.a = 1.0;'#10 +
+    { as picom: a frame's side border is carried round the corners, in the
+      colour of the middle of the left edge }
+    '    if (uRim > 0.0 && uCorner > 0.0) {'#10 +
+    '      vec4 b = texture(uTex, vec2(0.0, 0.5));'#10 +
+    '      if (!uAlpha) b.a = 1.0;'#10 +
+    '      c = mix(c, b, clamp(outline(p, uRect.zw) + uRim + 0.5, 0.0, 1.0));'#10 +
+    '    }'#10 +
+    '    c.rgb *= 1.0 - uDim;'#10 +
+    '  }'#10 +
+    '  colour = c * uOpacity * (uCorner > 0.0 ? inside(p, uRect.zw) : 1.0);'#10 +
     '}'#10;
+
+  { blur passes draw a part of a smaller or larger copy of the screen }
+  PassSrc: PChar =
+    '#version 330'#10 +
+    'layout(location = 0) in vec2 aPos;'#10 +
+    'uniform vec4 uRect;'#10 +                     { part of the target, 0..1 }
+    'void main() {'#10 +
+    '  vec2 p = uRect.xy + aPos * uRect.zw;'#10 +
+    '  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);'#10 +
+    '}'#10;
+
+  { dual kawase, with picom's sample pattern }
+  DownSrc: PChar =
+    '#version 330'#10 +
+    'uniform sampler2D uTex;'#10 +
+    'uniform vec2 uSize;'#10 +                     { of the source, pixels }
+    'uniform float uStep;'#10 +
+    'out vec4 colour;'#10 +
+    'void main() {'#10 +
+    '  vec2 uv = gl_FragCoord.xy * 2.0 / uSize, o = vec2(uStep) / uSize * 0.5;'#10 +
+    '  vec4 s = texture(uTex, uv) * 4.0;'#10 +
+    '  s += texture(uTex, uv - o) + texture(uTex, uv + o);'#10 +
+    '  s += texture(uTex, uv + vec2(o.x, -o.y)) + texture(uTex, uv - vec2(o.x, -o.y));'#10 +
+    '  colour = s / 8.0;'#10 +
+    '}'#10;
+
+  UpSrc: PChar =
+    '#version 330'#10 +
+    'uniform sampler2D uTex;'#10 +
+    'uniform vec2 uSize;'#10 +
+    'uniform float uStep;'#10 +
+    'out vec4 colour;'#10 +
+    'void main() {'#10 +
+    '  vec2 uv = gl_FragCoord.xy * 0.5 / uSize, o = vec2(uStep) / uSize;'#10 +
+    '  vec4 s = texture(uTex, uv + vec2(-o.x, 0.0)) + texture(uTex, uv + vec2(o.x, 0.0));'#10 +
+    '  s += texture(uTex, uv + vec2(0.0, o.y)) + texture(uTex, uv + vec2(0.0, -o.y));'#10 +
+    '  s += texture(uTex, uv + o * vec2(-0.5, 0.5)) * 2.0 + texture(uTex, uv + o * vec2(0.5, 0.5)) * 2.0;'#10 +
+    '  s += texture(uTex, uv + o * vec2(0.5, -0.5)) * 2.0 + texture(uTex, uv + o * vec2(-0.5, -0.5)) * 2.0;'#10 +
+    '  colour = s / 12.0;'#10 +
+    '}'#10;
+
+  { one side of the cube: a screen-sized quad turned about the vertical axis
+    through the cube's middle, seen from Dist pixels in front of the side
+    facing us, which therefore fills the screen exactly }
+  CubeVertexSrc: PChar =
+    '#version 330'#10 +
+    'layout(location = 0) in vec2 aPos;'#10 +
+    'uniform vec2 uExtent;'#10 +
+    'uniform float uAngle, uApothem, uDist, uScale;'#10 +
+    'out vec2 vTex;'#10 +
+    'void main() {'#10 +
+    '  vec3 p = vec3((aPos - 0.5) * uExtent, uApothem);'#10 +
+    '  float c = cos(uAngle), s = sin(uAngle);'#10 +
+    '  vec3 q = vec3(p.x * c + p.z * s, p.y, -p.x * s + p.z * c - uApothem);'#10 +
+    '  gl_Position = vec4(q.xy * uScale / (uExtent * 0.5), 0.0, (uDist - q.z) / uDist);'#10 +
+    '  vTex = vec2(aPos.x, aPos.y);'#10 +
+    '}'#10;
+
+  CubeFragmentSrc: PChar =
+    '#version 330'#10 +
+    'uniform sampler2D uTex;'#10 +
+    'uniform float uShade;'#10 +
+    'in vec2 vTex;'#10 +
+    'out vec4 colour;'#10 +
+    'void main() { colour = vec4(texture(uTex, vTex).rgb * uShade, 1.0); }'#10;
+
+  { picom's blur levels: halvings and sample offset for strength 1..10 }
+  Halvings: array[1..10] of Integer = (1, 1, 2, 2, 2, 3, 3, 3, 3, 4);
+  Offsets_: array[1..10] of Single = (1.25, 2.25, 2.0, 3.0, 4.25, 2.5, 3.25, 4.25, 5.5, 3.25);
+
+{ The gaussian picom uses for a shadow radius: as wide as keeps the weight at
+  the kernel's edge, R pixels out, at half of one colour step. }
+function ShadowSigma(R: Double): Double;
+var
+  Lo, Hi, S, Sum: Double;
+  I, K, N: Integer;
+begin
+  N := Max(1, Round(R));
+  Lo := 0.1;
+  Hi := 2 * N;
+  for I := 1 to 40 do
+  begin
+    S := (Lo + Hi) / 2;
+    Sum := 0;
+    for K := -N to N do Sum := Sum + Exp(-K * K / (2 * S * S));
+    if Exp(-N * N / (2 * S * S)) / Sum > 0.5 / 256 then Hi := S else Lo := S;
+  end;
+  Result := (Lo + Hi) / 2;
+end;
 
 constructor TRenderer.Create(Dpy: PDisplay; Width, Height: Integer);
 begin
@@ -188,7 +361,7 @@ begin
   Log('renderer: ' + string(PChar(glGetString(GL_RENDERER))));
 end;
 
-procedure TRenderer.MakeProgram;
+function TRenderer.Link(VertexCode, FragmentCode: PChar): GLuint;
 
   function Compile(Kind: GLenum; Src: PChar): GLuint;
   var
@@ -207,20 +380,22 @@ procedure TRenderer.MakeProgram;
   end;
 
 var
-  V, F: GLuint;
   Ok: GLint;
+begin
+  Result := glCreateProgram();
+  glAttachShader(Result, Compile(GL_VERTEX_SHADER, VertexCode));
+  glAttachShader(Result, Compile(GL_FRAGMENT_SHADER, FragmentCode));
+  glLinkProgram(Result);
+  glGetProgramiv(Result, GL_LINK_STATUS, @Ok);
+  if Ok = 0 then Die('shader link failed');
+end;
+
+procedure TRenderer.MakeProgram;
 begin
   Load_GL_version_2_0;
   Load_GL_version_3_0;
   if not (Assigned(glCreateShader) and Assigned(glGenVertexArrays)) then Die('OpenGL 3.3 is needed');
-  V := Compile(GL_VERTEX_SHADER, VertexSrc);
-  F := Compile(GL_FRAGMENT_SHADER, FragmentSrc);
-  FProg := glCreateProgram();
-  glAttachShader(FProg, V);
-  glAttachShader(FProg, F);
-  glLinkProgram(FProg);
-  glGetProgramiv(FProg, GL_LINK_STATUS, @Ok);
-  if Ok = 0 then Die('shader link failed');
+  FProg := Link(VertexSrc, FragmentSrc);
   uScreen := glGetUniformLocation(FProg, 'uScreen');
   uRect := glGetUniformLocation(FProg, 'uRect');
   uSub := glGetUniformLocation(FProg, 'uSub');
@@ -230,10 +405,105 @@ begin
   uAnim := glGetUniformLocation(FProg, 'uAnim');
   uWobbly := glGetUniformLocation(FProg, 'uWobbly');
   uNodes := glGetUniformLocation(FProg, 'uNodes');
+  uMode := glGetUniformLocation(FProg, 'uMode');
+  uCorner := glGetUniformLocation(FProg, 'uCorner');
+  uDim := glGetUniformLocation(FProg, 'uDim');
+  uShadow := glGetUniformLocation(FProg, 'uShadow');
+  uShadowAlpha := glGetUniformLocation(FProg, 'uShadowAlpha');
+  uRim := glGetUniformLocation(FProg, 'uRim');
+  FDownProg := Link(PassSrc, DownSrc);
+  uDownRect := glGetUniformLocation(FDownProg, 'uRect');
+  uDownSize := glGetUniformLocation(FDownProg, 'uSize');
+  uDownStep := glGetUniformLocation(FDownProg, 'uStep');
+  FUpProg := Link(PassSrc, UpSrc);
+  uUpRect := glGetUniformLocation(FUpProg, 'uRect');
+  uUpSize := glGetUniformLocation(FUpProg, 'uSize');
+  uUpStep := glGetUniformLocation(FUpProg, 'uStep');
+  FCubeProg := Link(CubeVertexSrc, CubeFragmentSrc);
+  uAngle := glGetUniformLocation(FCubeProg, 'uAngle');
+  uApothem := glGetUniformLocation(FCubeProg, 'uApothem');
+  uDist := glGetUniformLocation(FCubeProg, 'uDist');
+  uScale := glGetUniformLocation(FCubeProg, 'uScale');
+  uExtent := glGetUniformLocation(FCubeProg, 'uExtent');
+  uShade := glGetUniformLocation(FCubeProg, 'uShade');
   if not Assigned(glGenFramebuffers) then Die('framebuffer objects are needed');
   glGenFramebuffers(1, @FRead);
   MakeMesh(1, FVao, FVbo, FVerts);
   MakeMesh(WobbleCells, FMeshVao, FMeshVbo, FMeshVerts);
+  glGenTextures(6, @FLevelTex[0]);
+  glGenFramebuffers(6, @FLevelFbo[0]);
+  MakeLevels;
+end;
+
+{ Copies of the screen at full, half, quarter... size for blurring }
+procedure TRenderer.MakeLevels;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FLevelTex) do
+  begin
+    FLevelW[I] := Max(1, (FWidth + (1 shl I) - 1) shr I);
+    FLevelH[I] := Max(1, (FHeight + (1 shl I) - 1) shr I);
+    glBindTexture(GL_TEXTURE_2D, FLevelTex[I]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, FLevelW[I], FLevelH[I], 0, GL_RGBA, GL_UNSIGNED_BYTE, nil);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindFramebuffer(GL_FRAMEBUFFER, FLevelFbo[I]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, FLevelTex[I], 0);
+  end;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+end;
+
+{ Leaves in level 0 a blurred copy of what Target shows in X0..X1, Y0..Y1
+  (GL coordinates, from the bottom). The part copied is wider than that, so
+  nothing stale from outside it is sampled in. }
+procedure TRenderer.BlurBehind(X0, Y0, X1, Y1: Integer; Target: GLuint);
+var
+  N, I, Margin, AX, AY, BX, BY: Integer;
+  Offset: Single;
+
+  procedure Pass(Prog: GLuint; Source, Dest: Integer; RectAt, SizeAt, StepAt: GLint);
+  var
+    PX0, PY0, PX1, PY1: Integer;
+  begin
+    PX0 := AX shr Dest;
+    PY0 := AY shr Dest;
+    PX1 := Min(FLevelW[Dest], (BX + (1 shl Dest) - 1) shr Dest);
+    PY1 := Min(FLevelH[Dest], (BY + (1 shl Dest) - 1) shr Dest);
+    glBindFramebuffer(GL_FRAMEBUFFER, FLevelFbo[Dest]);
+    glViewport(0, 0, FLevelW[Dest], FLevelH[Dest]);
+    glUseProgram(Prog);
+    glBindTexture(GL_TEXTURE_2D, FLevelTex[Source]);
+    glUniform4f(RectAt, PX0 / FLevelW[Dest], PY0 / FLevelH[Dest], (PX1 - PX0) / FLevelW[Dest],
+      (PY1 - PY0) / FLevelH[Dest]);
+    glUniform2f(SizeAt, FLevelW[Source], FLevelH[Source]);
+    glUniform1f(StepAt, Offset);
+    glDrawArrays(GL_TRIANGLES, 0, FVerts);
+  end;
+
+begin
+  N := Halvings[Style.Blur];
+  Offset := Offsets_[Style.Blur];
+  Margin := (1 shl N) * 2 * Ceil(Offset) + 1;
+  AX := Max(0, X0 - Margin);
+  AY := Max(0, Y0 - Margin);
+  BX := Min(FWidth, X1 + Margin);
+  BY := Min(FHeight, Y1 + Margin);
+  if (BX <= AX) or (BY <= AY) then Exit;
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, Target);
+  glBindTexture(GL_TEXTURE_2D, FLevelTex[0]);
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, AX, AY, AX, AY, BX - AX, BY - AY);
+  glDisable(GL_BLEND);
+  glDisable(GL_SCISSOR_TEST);
+  glBindVertexArray(FVao);
+  for I := 1 to N do Pass(FDownProg, I - 1, I, uDownRect, uDownSize, uDownStep);
+  for I := N downto 1 do Pass(FUpProg, I, I - 1, uUpRect, uUpSize, uUpStep);
+  glBindFramebuffer(GL_FRAMEBUFFER, Target);
+  glViewport(0, 0, FWidth, FHeight);
+  glUseProgram(FProg);
+  glEnable(GL_BLEND);
 end;
 
 { A unit square cut into Cells x Cells pieces }
@@ -498,17 +768,35 @@ begin
   FWidth := Width;
   FHeight := Height;
   XResizeWindow(FDpy, FOut, Width, Height);
+  MakeLevels;
+  DropFaces;
 end;
 
-procedure TRenderer.Paint(Wins: TWinList);
+{ Draws the window's rectangle, or the parts of it its shape allows. Shape
+  rectangles are relative to the inside of the border; what lies outside them
+  in the pixmap is undefined and must not be drawn. }
+procedure TRenderer.Pieces(W: TWin; Width, Height: Integer);
 var
-  I, J, Width, Height: Integer;
+  J: Integer;
+begin
+  if W.Shaped then
+    for J := 0 to High(W.Rects) do
+      Quad(W, W.Rects[J].x + W.Border, W.Rects[J].y + W.Border, W.Rects[J].width, W.Rects[J].height)
+  else
+    Quad(W, 0, 0, Width, Height);
+end;
+
+{ The wallpaper and the windows, bottom up, into the framebuffer Target }
+procedure TRenderer.DrawScene(Wins: TWinList; Target: GLuint; Desk: Integer);
+var
+  I, K, Width, Height, Reach, Radius, GX0, GY0, GX1, GY1: Integer;
   Texture: GLuint;
-  Live: Boolean;
+  Live, Slides, Translucent: Boolean;
   W: TWin;
-  K: Integer;
+  Corner, Sigma, Bend, Alpha: Double;
   Offsets: array[0..Nodes * Nodes * 2 - 1] of GLfloat;
 begin
+  glBindFramebuffer(GL_FRAMEBUFFER, Target);
   glViewport(0, 0, FWidth, FHeight);
   glClearColor(0.18, 0.2, 0.25, 1);
   glClear(GL_COLOR_BUFFER_BIT);
@@ -518,6 +806,9 @@ begin
   glUniform1f(uOpacity, 1);    { the wallpaper }
   glUniform2f(uAnim, 1, 0);
   glUniform1i(uWobbly, 0);
+  glUniform1i(uMode, 0);
+  glUniform1f(uCorner, 0);
+  glUniform1f(uDim, 0);
   FBent := False;
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
@@ -530,13 +821,24 @@ begin
     glUniform1i(uAlpha, 0);
     Quad(FRootWin, 0, 0, FWidth, FHeight);
   end;
+  Radius := Round(Style.ShadowRadius);
+  if Radius > 0 then Sigma := ShadowSigma(Radius) else Sigma := 1;
+  Reach := 0;
+  if Radius > 0 then Reach := 2 * Radius + Round(Max(Abs(Style.ShadowX), Abs(Style.ShadowY)));
   for I := 0 to Wins.Count - 1 do
   begin
     W := Wins.At(I);
     if W.InputOnly or not W.Visible then Continue;
-    { a bent window reaches outside its rectangle }
-    if not W.Wobble.Active and
-      ((W.X >= FWidth) or (W.Y >= FHeight) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0)) then Continue;
+    if (Desk >= 0) and W.Mapped and (W.Desktop >= 0) and (W.Desktop <> Desk) then Continue;
+    { an invisible window leaves no shadow and blurs nothing }
+    if W.Opacity < 1 / 512 then
+    begin
+      Inc(W.Anim.Frames);
+      Continue;
+    end;
+    { a bent window reaches outside its rectangle, a shadow further still }
+    if not W.Wobble.Active and ((W.X - Reach >= FWidth) or (W.Y - Reach >= FHeight)
+      or (W.X + W.OuterW + Reach <= 0) or (W.Y + W.OuterH + Reach <= 0)) then Continue;
     { an unmapped window can only be drawn from what was kept of it }
     Live := W.Mapped and ((W.HeldAt = 0) or (W.Copy = 0));
     if Live then Prepare(Wins, W);
@@ -553,40 +855,163 @@ begin
       Texture := W.Copy;
     end
     else Continue;
-    glBindTexture(GL_TEXTURE_2D, Texture);
+    { fullscreen windows are not rounded }
+    Corner := Style.Corner;
+    if not W.Style.Corners or ((W.X <= 0) and (W.Y <= 0) and (W.X + Width >= FWidth)
+      and (W.Y + Height >= FHeight)) then Corner := 0;
+    Corner := Min(Corner, Min(Width, Height) / 2);
     glUniform4f(uRect, W.X, W.Y, Width, Height);
-    glUniform1i(uFlip, Ord(not W.YInverted));
-    glUniform1i(uAlpha, Ord(W.HasAlpha));
-    glUniform1f(uOpacity, W.Opacity);
+    glUniform1f(uCorner, Corner);
     glUniform2f(uAnim, W.Cur.Scale, W.Cur.Dy);
     FBent := W.Wobble.Active;
     glUniform1i(uWobbly, Ord(FBent));
+    Bend := 0;
     if FBent then
     begin
       for K := 0 to Nodes * Nodes - 1 do
       begin
         Offsets[K * 2] := W.Wobble.Node[K mod Nodes, K div Nodes].X;
         Offsets[K * 2 + 1] := W.Wobble.Node[K mod Nodes, K div Nodes].Y;
+        Bend := Max(Bend, Max(Abs(Offsets[K * 2]), Abs(Offsets[K * 2 + 1])));
       end;
       glUniform2fv(uNodes, Nodes * Nodes, @Offsets[0]);
       glBindVertexArray(FMeshVao);
     end
     else glBindVertexArray(FVao);
     { slides stay inside the window's own rectangle (GL counts from below) }
-    if W.Anim.Kind in [akShow, akHide] then
+    Slides := W.Anim.Kind in [akShow, akHide];
+    if Slides then
     begin
       glEnable(GL_SCISSOR_TEST);
       glScissor(W.X, FHeight - W.Y - Height, Width, Height);
     end;
-    { shape rectangles are relative to the inside of the border; what lies
-      outside them in the pixmap is undefined and must not be drawn }
-    if W.Shaped then
-      for J := 0 to High(W.Rects) do
-        Quad(W, W.Rects[J].x + W.Border, W.Rects[J].y + W.Border, W.Rects[J].width, W.Rects[J].height)
-    else
-      Quad(W, 0, 0, Width, Height);
+
+    { the blur comes first, so that this window's shadow is not blurred into it }
+    Translucent := W.HasAlpha or (W.Opacity < 0.999);
+    if (Style.Blur > 0) and W.Style.Blur and Translucent then
+    begin
+      GX0 := Floor(W.X - Bend); GX1 := Ceil(W.X + Width + Bend);
+      GY0 := Floor(FHeight - W.Y - Height - Bend - Abs(W.Cur.Dy));
+      GY1 := Ceil(FHeight - W.Y + Bend + Abs(W.Cur.Dy));
+      BlurBehind(GX0, GY0, GX1, GY1, Target);
+      if Slides then glEnable(GL_SCISSOR_TEST);
+      if FBent then glBindVertexArray(FMeshVao) else glBindVertexArray(FVao);
+      glBindTexture(GL_TEXTURE_2D, FLevelTex[0]);
+      glUniform1i(uMode, 2);
+      { the blur fades with the window's animation, not its opacity setting }
+      Alpha := W.Cur.Alpha;
+      glUniform1f(uOpacity, Alpha);
+      Pieces(W, Width, Height);
+    end;
+
+    if (Radius > 0) and W.Style.Shadow then
+    begin
+      glUniform1i(uMode, 1);
+      glUniform4f(uShadow, Radius, Sigma, Style.ShadowX, Style.ShadowY);
+      glUniform1f(uShadowAlpha, Style.ShadowOpacity * W.Opacity);
+      { picom's placing: the offset locates the shadow's top left corner }
+      Quad(W, Round(Style.ShadowX), Round(Style.ShadowY), Width + 2 * Radius, Height + 2 * Radius);
+    end;
+
+    glBindTexture(GL_TEXTURE_2D, Texture);
+    glUniform1i(uMode, 0);
+    glUniform1i(uFlip, Ord(not W.YInverted));
+    glUniform1i(uAlpha, Ord(W.HasAlpha));
+    glUniform1f(uOpacity, W.Opacity);
+    { picom drops the band when it is wider than the corner }
+    if W.Rim <= Corner then glUniform1f(uRim, W.Rim) else glUniform1f(uRim, 0);
+    { as picom: the dimming weakens with the window's own opacity }
+    if W.Dimmed then glUniform1f(uDim, Style.Dim * W.Opacity) else glUniform1f(uDim, 0);
+    Pieces(W, Width, Height);
     glDisable(GL_SCISSOR_TEST);
     Inc(W.Anim.Frames);
+  end;
+end;
+
+procedure TRenderer.Paint(Wins: TWinList; Desk: Integer);
+begin
+  DrawScene(Wins, 0, Desk);
+  glXSwapBuffers(FDpy, FOut);
+end;
+
+{ Screen-sized targets to draw workspaces into; kept only while turning }
+procedure TRenderer.MakeFaces(Count: Integer);
+var
+  I, Have: Integer;
+begin
+  Have := Length(FFaceTex);
+  if Count <= Have then Exit;
+  SetLength(FFaceTex, Count);
+  SetLength(FFaceFbo, Count);
+  for I := Have to Count - 1 do
+  begin
+    glGenTextures(1, @FFaceTex[I]);
+    glBindTexture(GL_TEXTURE_2D, FFaceTex[I]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, FWidth, FHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, nil);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenFramebuffers(1, @FFaceFbo[I]);
+    glBindFramebuffer(GL_FRAMEBUFFER, FFaceFbo[I]);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, FFaceTex[I], 0);
+  end;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+end;
+
+procedure TRenderer.DropFaces;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FFaceTex) do
+  begin
+    glDeleteFramebuffers(1, @FFaceFbo[I]);
+    glDeleteTextures(1, @FFaceTex[I]);
+  end;
+  SetLength(FFaceTex, 0);
+  SetLength(FFaceFbo, 0);
+end;
+
+procedure TRenderer.PaintCube(Wins: TWinList; From, Steps, Desks: Integer; Progress, Zoom: Double);
+var
+  I, Count, Way, Sides: Integer;
+  Side, Turn, Angle, Apothem, Dist, Eased: Double;
+begin
+  Count := Abs(Steps) + 1;
+  if Steps < 0 then Way := -1 else Way := 1;
+  { two workspaces still get a cube's right angle, not a flat flip }
+  Sides := Max(Desks, 3);
+  if Desks = 2 then Sides := 4;
+  Side := 2 * Pi / Sides;
+  MakeFaces(Count);
+  for I := 0 to Count - 1 do
+    DrawScene(Wins, FFaceFbo[I], ((From + Way * I) mod Desks + Desks) mod Desks);
+
+  Eased := Progress * Progress * (3 - 2 * Progress);
+  Turn := Abs(Steps) * Side * Eased;
+  Apothem := FWidth / (2 * Tan(Side / 2));
+  Dist := 2 * FWidth;
+  glBindFramebuffer(GL_FRAMEBUFFER, 0);
+  glViewport(0, 0, FWidth, FHeight);
+  glDisable(GL_BLEND);
+  glDisable(GL_SCISSOR_TEST);
+  glClearColor(0.05, 0.06, 0.09, 1);
+  glClear(GL_COLOR_BUFFER_BIT);
+  glUseProgram(FCubeProg);
+  glBindVertexArray(FVao);
+  glUniform2f(uExtent, FWidth, FHeight);
+  glUniform1f(uApothem, Apothem);
+  glUniform1f(uDist, Dist);
+  glUniform1f(uScale, 1 - Zoom * Sin(Pi * Eased));
+  for I := 0 to Count - 1 do
+  begin
+    Angle := Way * (I * Side - Turn);
+    { a convex solid: the sides that face the eye never overlap }
+    if Dist * Cos(Angle) - Apothem * (1 - Cos(Angle)) <= 0 then Continue;
+    glBindTexture(GL_TEXTURE_2D, FFaceTex[I]);
+    glUniform1f(uAngle, Angle);
+    glUniform1f(uShade, 0.4 + 0.6 * Max(0, Cos(Angle)));
+    glDrawArrays(GL_TRIANGLES, 0, FVerts);
   end;
   glXSwapBuffers(FDpy, FOut);
 end;
@@ -608,6 +1033,7 @@ begin
     Forget(FRootWin);
     FRootWin.Free;
   end;
+  DropFaces;
   glXMakeCurrent(FDpy, None, nil);
   glXDestroyContext(FDpy, FCtx);
   XDestroyWindow(FDpy, FOut);

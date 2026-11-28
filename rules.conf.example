@@ -1,0 +1,10 @@
+# Copy to ~/.config/tiecomp/rules.conf. These mirror the rules in the picom
+# config tiecomp replaces here. "tiecomp --msg reload" rereads them.
+opacity class URxvt 0.90
+opacity class kitty 0.85
+opacity class Pcmanfm-qt 0.85
+# note the capitals: picom matches exactly, so conky ("conky-semi") keeps its shadow
+shadow off class Cairo-clock
+shadow off class Conky-semi
+blur off class conky-semi
+blur off type desktop

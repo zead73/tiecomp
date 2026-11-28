@@ -67,7 +67,7 @@ got=$(out/tcanimtest clock)
 read EA ED <<<"$(sed -n 11p $O/curves.txt)"
 calc() { python3 -c "print(round($1))"; }
 
-printf 'open_time = 2\nclose_time = 2\nshow_time = 2\nhide_time = 2\nfade_time = 2\nopen_scale = 0.5\nclose_scale = 0.5\nwobble = 0\n' >$TIECOMP_CONFIG
+printf 'open_time = 2\nclose_time = 2\nshow_time = 2\nhide_time = 2\nfade_time = 2\nopen_scale = 0.5\nclose_scale = 0.5\nwobble = 0\ninactive_dim = 0\ncorner_radius = 0\nshadow_radius = 0\nblur_strength = 0\ncube_time = 0\n' >$TIECOMP_CONFIG
 client wall 780 580 10 10 000000 --override
 tell wall wallpaper 000000
 out/tiecomp >$O/comp.log 2>&1 &

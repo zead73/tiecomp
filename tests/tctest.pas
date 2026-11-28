@@ -8,6 +8,7 @@ program tctest;
   --alpha NN  32-bit visual, hex alpha, colour premultiplied
   --shape N   cut an N x N square out of the top left corner
   --border N  N pixel white X border (outside W x H)
+  --class N   set WM_CLASS (both parts) to N
   --opacity P set _NET_WM_WINDOW_OPACITY to P percent before mapping
   --managed   set WM_STATE, as a window manager would on a client
   --types A,B set _NET_WM_WINDOW_TYPE to these full atom names, in order
@@ -18,7 +19,7 @@ program tctest;
             activate (names this window in _NET_ACTIVE_WINDOW) | deactivate |
             key KEYSYM (XTest) |
             hint 1|0 GX GY (send tiewm's move hint for this window) |
-            opacity PERCENT (-1 removes it) |
+            opacity PERCENT (-1 removes it) | checker (patterned wallpaper) |
             iconify | desktop N | present (the last three ask the window manager;
             present is a _NET_ACTIVE_WINDOW request) |
             wallpaper RRGGBB (sets the root pixmap and _XROOTPMAP_ID) | quit }
@@ -135,6 +136,34 @@ begin
   end;
 end;
 
+{ a wallpaper with detail in it, so that blur shows }
+procedure Checker;
+var
+  Root: TWindow;
+  Pix: TPixmap;
+  G: TGC;
+  Prop: TAtom;
+  I, J, W, H: Integer;
+const
+  Colours: array[0..3] of culong = ($E0E0E0, $2060C0, $C06020, $20A040);
+begin
+  Root := DefaultRootWindow(Dpy);
+  { screen sized: compositors differ in whether they tile a small one }
+  W := DisplayWidth(Dpy, DefaultScreen(Dpy));
+  H := DisplayHeight(Dpy, DefaultScreen(Dpy));
+  Pix := XCreatePixmap(Dpy, Root, W, H, DefaultDepth(Dpy, DefaultScreen(Dpy)));
+  G := XCreateGC(Dpy, Pix, 0, nil);
+  for I := 0 to W div 8 do
+    for J := 0 to H div 8 do
+    begin
+      XSetForeground(Dpy, G, Colours[(I + J * 3) mod 4]);
+      XFillRectangle(Dpy, Pix, G, I * 8, J * 8, 8, 8);
+    end;
+  XFreeGC(Dpy, G);
+  Prop := XInternAtom(Dpy, '_XROOTPMAP_ID', False);
+  XChangeProperty(Dpy, Root, Prop, XA_PIXMAP, 32, PropModeReplace, @Pix, 1);
+end;
+
 procedure Command(const Line: string);
 var
   P: TStringList;
@@ -173,6 +202,7 @@ begin
         end;
       'hint': Hint(N(1), N(2), N(3));
       'opacity': Opacity(N(1));
+      'checker': Checker;
       'iconify': XIconifyWindow(Dpy, Win, DefaultScreen(Dpy));
       'desktop': Ask('_NET_CURRENT_DESKTOP', DefaultRootWindow(Dpy), N(1), 0);
       'present': Ask('_NET_ACTIVE_WINDOW', Win, 2, 0);
@@ -186,6 +216,8 @@ var
   X0, Y0, W, H, I, Cut: Integer;
   Border: Integer = 0;
   Managed: Boolean = False;
+  ClassName: AnsiString = '';
+  ClassText: AnsiString;
   Percent: Integer = -1;
   WinType: string = '';
   Types: string = '';
@@ -218,6 +250,7 @@ begin
       '--shape': begin Cut := StrToInt(ParamStr(I + 1)); Inc(I); end;
       '--override': Override := True;
       '--opacity': begin Percent := StrToInt(ParamStr(I + 1)); Inc(I); end;
+      '--class': begin ClassName := ParamStr(I + 1); Inc(I); end;
       '--managed': Managed := True;
       '--transient': Transient := True;
       '--types': begin Types := ParamStr(I + 1); Inc(I); end;
@@ -279,6 +312,12 @@ begin
   end;
   if Transient then XSetTransientForHint(Dpy, Win, DefaultRootWindow(Dpy));
   if Percent >= 0 then Opacity(Percent);
+  if ClassName <> '' then
+  begin
+    ClassText := ClassName + #0 + ClassName + #0;
+    XChangeProperty(Dpy, Win, XInternAtom(Dpy, 'WM_CLASS', False), XA_STRING, 8, PropModeReplace,
+      PByte(PAnsiChar(ClassText)), Length(ClassText));
+  end;
   GC := XCreateGC(Dpy, Win, 0, nil);
   XMapWindow(Dpy, Win);
   XFlush(Dpy);
