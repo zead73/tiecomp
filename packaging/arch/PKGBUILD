@@ -1,0 +1,28 @@
+# Maintainer: tiecomp <noreply@users.noreply.github.com>
+# Built from a tarball of the checked-out commit: run packaging/arch/build.sh, which makes it with git archive and calls makepkg.
+pkgname=tiecomp
+pkgver=0.6.0
+pkgrel=1
+pkgdesc='X11 compositor with a slider panel, wobbly windows and a desktop cube, written in Free Pascal'
+arch=(x86_64)
+url='https://github.com/zead73/tiecomp'
+license=(MIT)
+depends=(libx11 libxcomposite libxdamage libxext libxfixes libgl qt5pas)
+makedepends=(fpc lazarus-qt5 mesa)
+optdepends=('tiewm: wobbly windows and the desktop cube')
+options=(!debug)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=(SKIP)
+
+build() {
+  cd "$pkgname-$pkgver"
+  ./build.sh main
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 out/tiecomp out/tcpanel tools-session/tiecomp-session -t "$pkgdir/usr/bin/"
+  install -Dm644 README.md rules.conf.example -t "$pkgdir/usr/share/doc/$pkgname/"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 packaging/tcpanel.desktop "$pkgdir/usr/share/applications/tcpanel.desktop"
+}

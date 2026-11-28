@@ -1,0 +1,17 @@
+Package: tiecomp
+Version: @VERSION@
+Section: x11
+Priority: optional
+Architecture: @ARCH@
+Depends: libc6, libx11-6, libxcomposite1, libxdamage1, libxext6, libxfixes3, libgl1, libqt5pas1
+Suggests: tiewm
+Installed-Size: @SIZE@
+Maintainer: tiecomp <noreply@users.noreply.github.com>
+Homepage: https://github.com/zead73/tiecomp
+Description: X11 compositor with a slider panel, wobbly windows and a desktop cube
+ tiecomp is a compositor written in Free Pascal that takes the place of picom:
+ shadows, rounded corners, blur, opacity, fades and window animations, all
+ adjusted live with the sliders in tcpanel. Wobbly windows and the desktop cube
+ need the tiewm window manager. Needs OpenGL 3.3.
+ .
+ Stop your current compositor, then run tiecomp-session.

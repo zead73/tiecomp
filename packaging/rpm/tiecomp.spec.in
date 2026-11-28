@@ -1,0 +1,55 @@
+Name:           tiecomp
+Version:        @VERSION@
+Release:        1%{?dist}
+Summary:        X11 compositor with a slider panel, wobbly windows and a desktop cube
+License:        MIT
+URL:            https://github.com/zead73/tiecomp
+Source0:        %{name}-%{version}.tar.gz
+BuildRequires:  fpc
+BuildRequires:  lazarus
+BuildRequires:  qt5pas-devel
+BuildRequires:  glibc-devel
+BuildRequires:  libX11-devel
+BuildRequires:  libXcomposite-devel
+BuildRequires:  libXdamage-devel
+BuildRequires:  libXext-devel
+BuildRequires:  libXfixes-devel
+BuildRequires:  libglvnd-devel
+# libGL is loaded at run time, so rpm cannot see that it is needed
+Requires:       libglvnd-glx
+Suggests:       tiewm
+# Free Pascal produces no debug information rpm can split off
+%global debug_package %{nil}
+%global _build_id_links none
+
+%description
+tiecomp is a compositor written in Free Pascal that takes the place of picom:
+shadows, rounded corners, blur, opacity, fades and window animations, all
+adjusted live with the sliders in tcpanel. Wobbly windows and the desktop cube
+need the tiewm window manager. Needs OpenGL 3.3.
+
+Stop your current compositor, then run tiecomp-session.
+
+%prep
+%autosetup
+
+%build
+./build.sh main
+
+%install
+install -Dpm755 out/tiecomp %{buildroot}%{_bindir}/tiecomp
+install -Dpm755 out/tcpanel %{buildroot}%{_bindir}/tcpanel
+install -Dpm755 tools-session/tiecomp-session %{buildroot}%{_bindir}/tiecomp-session
+install -Dpm644 packaging/tcpanel.desktop %{buildroot}%{_datadir}/applications/tcpanel.desktop
+
+%files
+%license LICENSE
+%doc README.md rules.conf.example
+%{_bindir}/tiecomp
+%{_bindir}/tcpanel
+%{_bindir}/tiecomp-session
+%{_datadir}/applications/tcpanel.desktop
+
+%changelog
+* Sat Nov 28 2026 tiecomp <noreply@users.noreply.github.com> - @VERSION@-1
+- First RPM package

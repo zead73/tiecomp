@@ -21,6 +21,26 @@ Other drivers and several monitors have not been tried on real hardware.
 
 All values are adjusted live with sliders in the panel, or from a shell.
 
+## Install
+
+Download the package for your distribution from the [Releases page](https://github.com/zead73/tiecomp/releases), then:
+
+| Distribution | Install |
+|---|---|
+| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiecomp_0.6.0_amd64.deb` |
+| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiecomp-0.6.0-1.el9.x86_64.rpm` |
+| Arch Linux (x86_64) | `sudo pacman -U tiecomp-0.6.0-1-x86_64.pkg.tar.zst` |
+
+On RHEL, AlmaLinux and Rocky, enable EPEL first (`sudo dnf install epel-release`): the panel needs `qt5pas` from it.
+
+The packages install `tiecomp`, `tcpanel` (also in the menu as "tiecomp settings") and `tiecomp-session`. Nothing starts by
+itself: stop your current compositor, then run `tiecomp-session`, which logs to `~/.local/state/tiecomp/tiecomp.log`. To keep it,
+add `tiecomp-session` to your session's autostart and disable the other compositor. For example rules:
+
+```
+mkdir -p ~/.config/tiecomp && cp /usr/share/doc/tiecomp/rules.conf.example ~/.config/tiecomp/rules.conf
+```
+
 ## Requirements
 
 - An X server with the Composite, Damage, Shape and XFixes extensions.
@@ -28,9 +48,7 @@ All values are adjusted live with sliders in the panel, or from a shell.
 - To build: FPC 3.2.2, the X11 and GL development libraries, and Lazarus with the Qt5 widgetset and `qt5pas` for the panel.
   On Arch: `fpc lazarus-qt5 qt5pas libxcomposite libxdamage libxfixes libxext mesa`.
 
-There are no distribution packages yet.
-
-## Build and run
+## Build and run from source
 
 ```
 ./build.sh
@@ -47,7 +65,7 @@ out/tiecomp
 out/tcpanel
 ```
 
-To start it with your session, run `tools-session/deploy.sh`. It copies both programs and the `tiecomp-session` wrapper to
+To start your own build with your session, run `tools-session/deploy.sh`. It copies both programs and the `tiecomp-session` wrapper to
 `~/.local/bin`, adds an example `rules.conf` if you have none, and restarts a running tiecomp, putting the old build back if
 the new one does not come up. Then point your session's autostart at `~/.local/bin/tiecomp-session` and disable your other
 compositor. The wrapper logs to `~/.local/state/tiecomp/tiecomp.log`.

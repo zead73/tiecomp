@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=tiecomp settings
+Comment=Sliders for tiecomp's effects
+Exec=tcpanel
+Icon=preferences-desktop
+Categories=Settings;
+Terminal=false

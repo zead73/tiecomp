@@ -7,5 +7,5 @@ mkdir -p "$(dirname "$log")"
 # keep one earlier log; debug output is on while tiecomp is being tried out
 [ -f "$log" ] && mv -f "$log" "$log.old"
 echo "started $(date)" >"$log"
-TIECOMP_DEBUG=1 "$HOME/.local/bin/tiecomp" >>"$log" 2>&1
+TIECOMP_DEBUG=1 "$(dirname "$0")/tiecomp" >>"$log" 2>&1
 echo "exited $? $(date)" >>"$log"
