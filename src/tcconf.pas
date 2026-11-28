@@ -8,7 +8,8 @@ unit tcconf;
 interface
 
 type
-  TSettingId = (siActiveOpacity, siInactiveOpacity);
+  TSettingId = (siActiveOpacity, siInactiveOpacity, siFadeTime, siOpenTime, siOpenScale, siCloseTime,
+    siCloseScale, siShowTime, siHideTime);
 
   TSetting = record
     Name: string;
@@ -19,7 +20,15 @@ type
 const
   Settings: array[TSettingId] of TSetting = (
     (Name: 'active_opacity';   Min: 0.1; Max: 1; Step: 0.01; Default: 1; Descr: 'Focused window opacity'),
-    (Name: 'inactive_opacity'; Min: 0.1; Max: 1; Step: 0.01; Default: 1; Descr: 'Unfocused window opacity'));
+    (Name: 'inactive_opacity'; Min: 0.1; Max: 1; Step: 0.01; Default: 1; Descr: 'Unfocused window opacity'),
+    { times are in seconds, 0 turns the effect off; the defaults are picom-like }
+    (Name: 'fade_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.33; Descr: 'Opacity fade time (s)'),
+    (Name: 'open_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.2;  Descr: 'Open animation time (s)'),
+    (Name: 'open_scale';  Min: 0.5; Max: 1; Step: 0.01; Default: 0.9; Descr: 'Open: starting size'),
+    (Name: 'close_time';  Min: 0; Max: 3; Step: 0.01; Default: 0.2;  Descr: 'Close animation time (s)'),
+    (Name: 'close_scale'; Min: 0.5; Max: 1; Step: 0.01; Default: 0.9; Descr: 'Close: final size'),
+    (Name: 'show_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.25; Descr: 'Restore slide time (s)'),
+    (Name: 'hide_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.25; Descr: 'Minimize slide time (s)'));
 
 var
   Values: array[TSettingId] of Double;

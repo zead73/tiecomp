@@ -31,6 +31,8 @@ import -window root $O/screen.png
 C=$(pgrep -x tiecomp) && ps -o rss=,pcpu=,time= -p $C | tee $O/usage.txt
 wait $TC
 echo "tiecomp ended with status $? (137 = stopped by the timer, as intended)"
-grep -E 'renderer|running|redirected' $O/tiecomp.log
+grep -E 'renderer|running|redirected|window copy' $O/tiecomp.log
+# at 60 Hz with vsync a 0.2 s animation is about 12 frames; far more means no vsync
+grep 'animation ' $O/tiecomp.log | tail -12
 echo "unexpected X errors:"
 grep 'X error' $O/tiecomp.log | grep -vE 'X error (3|4|8|9|1[2-9][0-9]):'

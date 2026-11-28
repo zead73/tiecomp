@@ -1,7 +1,8 @@
 program tiecomp;
 
 { tiecomp: an X11 compositor. Draws the screen with ARGB and shaped windows,
-  vsync, fullscreen bypass and focus opacity, adjusted live over a socket.
+  vsync, fullscreen bypass, focus opacity, fades and window animations,
+  adjusted live over a socket.
 
     tiecomp                    run as the compositor
     tiecomp --msg COMMAND...   send one command to the running one
@@ -11,12 +12,14 @@ program tiecomp;
 
 uses
   ctypes, SysUtils, Math, BaseUnix, x, xlib, tcxext, tcwins, tcrender, tclog,
-  tcconf, tcsock;
+  tcconf, tcsock, tcanim;
 
 const
-  Version = '0.2.0';
+  Version = '0.3.0';
   BypassDelay = 300;       { ms a window must stay fullscreen before unredirecting }
   WatchdogSeconds = 5;     { SIGALRM kills a hung compositor, freeing the screen }
+  UnmapGrace = 20;         { ms given the window manager to say why it unmapped }
+  HoldLimit = 200;         { ms a frame may stay without its client before it is redrawn }
 
 type
   TApp = class
@@ -35,8 +38,15 @@ type
     ActiveAtom, ClientsAtom: TAtom;
     ActiveTop: TWindow;    { root child holding the focused window }
     FocusStale: Boolean;
+    Animating: Boolean;    { something is moving: keep painting }
+    Waiting: Boolean;      { an unmap is not yet classified }
+    Frozen: Double;        { debugging: hold animations at this progress, or -1 }
     function OnCommand(const Line: string): string;
     procedure UpdateOpacity;
+    procedure MapWindow(Id: TWindow);
+    procedure Classify(W: TWin);
+    procedure Animate;
+    procedure Finish(W: TWin);
     procedure Start;
     procedure Forget(W: TWin);
     procedure Handle(var Ev: TXEvent);
@@ -73,9 +83,166 @@ end;
 function TApp.OnCommand(const Line: string): string;
 var
   Changed: Boolean;
+  Value: string;
 begin
+  { "freeze P" holds every animation at progress P, so tests can look at it;
+    not a setting, and only there when debugging }
+  if (GetEnvironmentVariable('TIECOMP_DEBUG') <> '') and (Copy(Line, 1, 7) = 'freeze ') then
+  begin
+    Value := Trim(Copy(Line, 8, MaxInt));
+    if Value = 'off' then Frozen := -1
+    else Frozen := EnsureRange(StrToIntDef(Value, 0), 0, 100) / 100;
+    Dirty := True;
+    Exit('ok'#10);
+  end;
   Result := Command(Line, Changed);
   if Changed then Dirty := True;
+end;
+
+function TimeOf(Kind: TAnimKind): Double;
+begin
+  case Kind of
+    akOpen: Result := Values[siOpenTime];
+    akClose: Result := Values[siCloseTime];
+    akShow: Result := Values[siShowTime];
+    akHide: Result := Values[siHideTime];
+  else Result := 0;
+  end;
+end;
+
+procedure StartEffect(W: TWin; Kind: TAnimKind);
+var
+  Scale: Double;
+begin
+  if Kind = akOpen then Scale := Values[siOpenScale] else Scale := Values[siCloseScale];
+  StartAnim(W.Anim, Kind, W.Cur, W.Anim.Kind = akNone, GetTickCount64, TimeOf(Kind), Scale, W.OuterH);
+  W.Cur := AnimAt(W.Anim, 0);
+end;
+
+procedure TApp.MapWindow(Id: TWindow);
+var
+  W: TWin;
+  Kind: TAnimKind;
+begin
+  W := Wins.Find(Id);
+  if (W = nil) or W.InputOnly then Exit;
+  if W.Hidden then Kind := akShow else Kind := akOpen;
+  { an unmap and map in one go is a window being rearranged, not shown }
+  if (W.UnmappedAt <> 0) and (W.Anim.Kind = akNone) then Kind := akNone;
+  Wins.MapWin(Id);
+  W.Hidden := False;
+  if (Kind <> akNone) and (TimeOf(Kind) > 0) and Redirected then StartEffect(W, Kind)
+  else
+  begin
+    W.Anim.Kind := akNone;
+    W.Cur := Rest;
+  end;
+end;
+
+{ A window was unmapped a moment ago: closing it, or only hiding it? }
+procedure TApp.Classify(W: TWin);
+var
+  Kind: TAnimKind;
+begin
+  W.UnmappedAt := 0;
+  if not W.Gone and Wins.IsManaged(W) then Kind := akHide else Kind := akClose;
+  W.Hidden := Kind = akHide;
+  Debug(Format('0x%x unmapped: %s (copy %d, gone %d)', [W.Id, AnimNames[Kind], Ord(W.Copy <> 0), Ord(W.Gone)]));
+  if (TimeOf(Kind) > 0) and (W.Copy <> 0) and Redirected then StartEffect(W, Kind)
+  else Finish(W);
+  Dirty := True;
+end;
+
+{ An animation is over, or never ran: an unmapped window leaves the screen }
+procedure TApp.Finish(W: TWin);
+begin
+  W.Anim.Kind := akNone;
+  W.Cur := Rest;
+  if W.Gone then Wins.Discard(W)
+  else if not W.Mapped then
+  begin
+    Render.Forget(W);
+    W.PixStale := True;
+  end;
+end;
+
+{ Advances every animation and fade to now }
+procedure TApp.Animate;
+var
+  I: Integer;
+  W: TWin;
+  Now: QWord;
+  P: Double;
+begin
+  Now := GetTickCount64;
+  Animating := False;
+  Waiting := False;
+  for I := Wins.Count - 1 downto 0 do
+  begin
+    W := Wins.At(I);
+    if W.UnmappedAt <> 0 then
+    begin
+      if W.Gone or (Now - W.UnmappedAt >= UnmapGrace) then
+      begin
+        Classify(W);
+        { the window may be gone from the list now }
+        if (I >= Wins.Count) or (Wins.At(I) <> W) then Continue;
+      end
+      else Waiting := True;
+    end
+    else if W.Gone and (W.Anim.Kind <> akClose) then
+    begin
+      Classify(W);
+      Continue;
+    end;
+
+    if (W.HeldAt <> 0) and W.Mapped then
+    begin
+      if Now - W.HeldAt >= HoldLimit then
+      begin
+        { the frame is staying: show what it looks like now }
+        W.HeldAt := 0;
+        W.TexStale := True;
+        Dirty := True;
+      end
+      else Waiting := True;
+    end;
+
+    if W.Fading then
+    begin
+      if Frozen >= 0 then P := Frozen
+      else if W.FadeLength <= 0 then P := 1
+      else P := Min(1, (Now - W.FadeStart) / W.FadeLength);
+      W.Faded := W.FadeFrom + (W.Target - W.FadeFrom) * P;
+      W.Fading := P < 1;
+      if Frozen < 0 then
+      begin
+        Animating := Animating or W.Fading;
+        Dirty := True;
+      end;
+    end;
+
+    if W.Anim.Kind <> akNone then
+    begin
+      if Frozen >= 0 then P := Frozen else P := AnimProgress(W.Anim, Now);
+      W.Cur := AnimAt(W.Anim, P);
+      if Frozen < 0 then Dirty := True;
+      if P >= 1 then
+      begin
+        Debug(Format('animation %s: %d frames in %d ms', [AnimNames[W.Anim.Kind], W.Anim.Frames, Now - W.Anim.Start]));
+        Dirty := True;
+        { a ghost is freed by this; anything else is at rest and drawn on }
+        if W.Gone then
+        begin
+          Finish(W);
+          Continue;
+        end;
+        Finish(W);
+      end
+      else Animating := Animating or (Frozen < 0);
+    end;
+    W.Opacity := W.Faded * W.Cur.Alpha;
+  end;
 end;
 
 { Resolves each visible window's opacity, which painting and the fullscreen
@@ -88,7 +255,9 @@ var
   N, After: culong;
   Data: PByte;
   Active: TWindow;
+  Wanted: Double;
 begin
+  Render.KeepCopies := (Values[siCloseTime] > 0) or (Values[siHideTime] > 0);
   if FocusStale then
   begin
     FocusStale := False;
@@ -107,9 +276,27 @@ begin
     W := Wins.At(I);
     if W.InputOnly or not W.Mapped then Continue;
     if W.KindStale then Wins.RefreshKind(W);
-    if not W.Fades then W.Opacity := 1
-    else if W.Id = ActiveTop then W.Opacity := Values[siActiveOpacity]
-    else W.Opacity := Values[siInactiveOpacity];
+    if not W.Fades then Wanted := 1
+    else if W.Id = ActiveTop then Wanted := Values[siActiveOpacity]
+    else Wanted := Values[siInactiveOpacity];
+    if not W.Seen then
+    begin
+      { a newly mapped window starts where it belongs: opening animates it }
+      W.Seen := True;
+      W.Target := Wanted;
+      W.Faded := Wanted;
+      W.Fading := False;
+    end
+    else if Wanted <> W.Target then
+    begin
+      W.FadeFrom := W.Faded;
+      W.Target := Wanted;
+      W.FadeStart := GetTickCount64;
+      { picom fades at a fixed rate, so a small step takes less time }
+      W.FadeLength := Values[siFadeTime] * 1000 * Abs(Wanted - W.FadeFrom);
+      W.Fading := True;
+      Dirty := True;
+    end;
   end;
 end;
 
@@ -154,6 +341,7 @@ begin
   ClientsAtom := XInternAtom(Dpy, '_NET_CLIENT_LIST', False);
   FocusStale := True;
   Dirty := True;
+  Frozen := -1;
   LoadConfig;
   { only now that this display is ours may a leftover socket be replaced }
   Server := TServer.Create(SocketPath, @OnCommand);
@@ -199,11 +387,15 @@ begin
       else Wins.Remove(Ev.xreparent.window, False);
     MapNotify:
       begin
-        Wins.MapWin(Ev.xmap.window);
+        Wins.ClientMapped(Ev.xmap.window, True);
+        MapWindow(Ev.xmap.window);
         FocusStale := True;
       end;
     UnmapNotify:
-      Wins.UnmapWin(Ev.xunmap.window);
+      begin
+        Wins.ClientMapped(Ev.xunmap.window, False);
+        Wins.UnmapWin(Ev.xunmap.window);
+      end;
     ConfigureNotify:
       begin
         Id := Ev.xconfigure.window;
@@ -251,8 +443,9 @@ begin
   for I := Wins.Count - 1 downto 0 do
   begin
     W := Wins.At(I);
-    if W.InputOnly or not W.Mapped then Continue;
+    if W.InputOnly or not W.Visible then Continue;
     if (W.X >= Width) or (W.Y >= Height) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0) then Continue;
+    if not W.Mapped or (W.Anim.Kind <> akNone) then Exit(False);
     if W.ShapeStale then Wins.RefreshShape(W);
     Exit((W.Depth <> 32) and (W.Opacity >= 1) and not W.Shaped and (W.X <= 0) and (W.Y <= 0)
       and (W.X + W.OuterW >= Width) and (W.Y + W.OuterH >= Height));
@@ -280,9 +473,14 @@ begin
   if FullSince = 0 then FullSince := GetTickCount64
   else if GetTickCount64 - FullSince >= BypassDelay then
   begin
-    { the old pixmaps die with the redirection }
-    for I := 0 to Wins.Count - 1 do
+    { the old pixmaps die with the redirection, and ghosts with them }
+    for I := Wins.Count - 1 downto 0 do
     begin
+      if Wins.At(I).Gone then
+      begin
+        Wins.Discard(Wins.At(I));
+        Continue;
+      end;
       Render.Forget(Wins.At(I));
       Wins.At(I).PixStale := True;
     end;
@@ -299,6 +497,7 @@ var
   Fds: TFDSet;
   Fd, MaxFd: cint;
   Wait: Integer;
+  Painted: QWord;
 begin
   Fd := ConnectionNumber(Dpy);
   while not Quit do
@@ -312,15 +511,22 @@ begin
     if Quit then Break;
     Server.Service;
     UpdateOpacity;
+    Animate;
     UpdateBypass;
     if Dirty and Redirected then
     begin
       Dirty := False;
+      Painted := GetTickCount64;
       Render.Paint(Wins);    { blocks for vsync, which paces the loop }
+      { without working vsync an animation must not spin the processor }
+      if Animating and (GetTickCount64 - Painted < 4) then Sleep(4);
       Continue;
     end;
     if XPending(Dpy) > 0 then Continue;
-    if Redirected and (FullSince <> 0) then Wait := 50 else Wait := 1000;
+    if Waiting then Wait := UnmapGrace
+    else if Animating then Wait := 4
+    else if Redirected and (FullSince <> 0) then Wait := 50
+    else Wait := 1000;
     fpFD_ZERO(Fds);
     fpFD_SET(Fd, Fds);
     MaxFd := Fd;

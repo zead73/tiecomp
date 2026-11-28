@@ -1,7 +1,7 @@
 # tiecomp (working name): plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phase 2 done; not yet run on the real display.
+Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done; neither has run on the real display.
 
 ## Decided
 
@@ -73,6 +73,30 @@ command per line. Every reply ends in `ok` or `err <why>`. `tiecomp --msg <comma
 A new setting is one entry in `src/tcconf.pas`; the panel builds its slider from `list`.
 Only `float` exists so far.
 
+## Animations and fades
+
+picom 13's `appear`, `disappear`, `slide-in` (from above) and `slide-out` (downwards), curves and all,
+from its `data/animation_presets.conf`. Slide directions are fixed to the current picom config.
+Settings: `fade_time`, `open_time`, `open_scale`, `close_time`, `close_scale`, `show_time`,
+`hide_time` (seconds, 0 = off). Defaults follow the current picom config.
+
+Triggers, as picom behaves under tiewm (watched in the nested session):
+
+| Event | Plays |
+|---|---|
+| window or menu appears | open |
+| destroyed, or client withdrawn | close |
+| minimize, or leaving a workspace (client still managed) | hide |
+| restore, or returning to a workspace | show |
+| focus change with a different opacity | fade |
+
+- An unmap is classified 20 ms later, once the window manager has said why.
+- tiecomp draws a copy of each window's contents, since unmapping repaints the pixmap.
+- On close the server repaints the frame where the client was before tiewm unmaps the frame.
+  tiecomp watches the client and stops updating the copy when it leaves. A repaint that lands
+  between that event arriving and the copy being taken could still show an empty frame.
+- Phase 5 (cube) will need workspace switches to stop playing hide and show.
+
 ## Focus opacity
 
 `active_opacity` and `inactive_opacity`, both default 1. Which windows fade follows picom 13 with
@@ -141,6 +165,14 @@ LXQt apps in Xephyr :3).
 - Not done: no menu entry or autostart for either program; `_NET_WM_WINDOW_OPACITY` still ignored.
 - Test sessions that start a D-Bus session must use a private `XDG_RUNTIME_DIR`, or their portals
   share the live session's.
+
+## Phase 3 results (2026-11-27)
+
+- `tests/anim.sh` (37 checks, Xvfb :89): curves, each preset's pixels at a held half way point
+  (`freeze P`, debug only), fades, no bypass mid-animation, and the real tiewm's open, hide, show,
+  workspace and close events. `tests/run.sh` (84) runs with every effect off.
+- Nested tiewm with the LXQt apps, by eye: all behave as under picom, contents intact.
+- Not measured: frame rate and vsync (software GL only). The copy costs one texture per window.
 
 ## Safety and testing
 

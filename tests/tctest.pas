@@ -16,6 +16,8 @@ program tctest;
             color RRGGBB | click X Y (XTest, screen position) |
             activate (names this window in _NET_ACTIVE_WINDOW) | deactivate |
             key KEYSYM (XTest) |
+            iconify | desktop N | present (the last three ask the window manager;
+            present is a _NET_ACTIVE_WINDOW request) |
             wallpaper RRGGBB (sets the root pixmap and _XROOTPMAP_ID) | quit }
 
 {$mode objfpc}{$H+}
@@ -82,6 +84,20 @@ begin
   else XDeleteProperty(Dpy, DefaultRootWindow(Dpy), Prop);
 end;
 
+procedure Ask(const Message: PChar; Target: TWindow; A, B: clong);
+var
+  E: TXEvent;
+begin
+  FillChar(E, SizeOf(E), 0);
+  E.xclient._type := ClientMessage;
+  E.xclient.window := Target;
+  E.xclient.message_type := XInternAtom(Dpy, Message, False);
+  E.xclient.format := 32;
+  E.xclient.data.l[0] := A;
+  E.xclient.data.l[1] := B;
+  XSendEvent(Dpy, DefaultRootWindow(Dpy), False, SubstructureRedirectMask or SubstructureNotifyMask, @E);
+end;
+
 procedure Command(const Line: string);
 var
   P: TStringList;
@@ -118,6 +134,9 @@ begin
           XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 1, 0);
           XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 0, 0);
         end;
+      'iconify': XIconifyWindow(Dpy, Win, DefaultScreen(Dpy));
+      'desktop': Ask('_NET_CURRENT_DESKTOP', DefaultRootWindow(Dpy), N(1), 0);
+      'present': Ask('_NET_ACTIVE_WINDOW', Win, 2, 0);
       'quit': Halt(0);
     end;
   P.Free;

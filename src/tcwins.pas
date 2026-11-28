@@ -9,7 +9,7 @@ unit tcwins;
 interface
 
 uses
-  Classes, ctypes, x, xlib, tcxext;
+  SysUtils, Classes, ctypes, x, xlib, tcxext, tcanim;
 
 type
   TWin = class
@@ -33,9 +33,28 @@ type
     { what the window is, read from the client inside it }
     KindStale: Boolean;
     Fades: Boolean;       { subject to the focus opacity settings }
-    Opacity: Single;      { set before painting }
+    Opacity: Single;      { set before painting: focus opacity, faded, times animation }
+    Client: TWindow;      { the window carrying WM_STATE, or this one }
+    { a copy of the contents, which outlives what the server does on unmap }
+    Copy: Cardinal;
+    CopyW, CopyH: Integer;
+    { focus opacity fade }
+    Target, Faded, FadeFrom: Double;
+    FadeStart: QWord;
+    FadeLength: Double;
+    Fading: Boolean;
+    Seen: Boolean;        { has had an opacity since it was mapped }
+    { animation }
+    Anim: TAnim;
+    Cur: TAnimValues;
+    UnmappedAt: QWord;    { not yet known whether this was a close or a hide }
+    Hidden: Boolean;      { the next map restores rather than opens }
+    Gone: Boolean;        { no longer a window: only kept to finish animating }
+    HeldAt: QWord;        { the client left: stop updating the copy until we see why }
     function OuterW: Integer;
     function OuterH: Integer;
+    { on screen, whether mapped or on its way out }
+    function Visible: Boolean;
   end;
 
   TWinEvent = procedure(W: TWin) of object;
@@ -56,8 +75,11 @@ type
     function At(I: Integer): TWin;
     procedure Add(Id: TWindow);
     procedure Remove(Id: TWindow; Destroyed: Boolean);
+    procedure Discard(W: TWin);
+    function IsManaged(W: TWin): Boolean;
     procedure MapWin(Id: TWindow);
     procedure UnmapWin(Id: TWindow);
+    procedure ClientMapped(Id: TWindow; Mapped: Boolean);
     procedure Configure(var Ev: TXConfigureEvent);
     procedure Circulate(Id: TWindow; ToTop: Boolean);
     procedure RefreshShape(W: TWin);
@@ -76,6 +98,11 @@ end;
 function TWin.OuterH: Integer;
 begin
   Result := H + 2 * Border;
+end;
+
+function TWin.Visible: Boolean;
+begin
+  Result := Mapped or (UnmappedAt <> 0) or (Anim.Kind in [akClose, akHide]);
 end;
 
 constructor TWinList.Create(Dpy: PDisplay; Root: TWindow; OnForget: TWinEvent);
@@ -118,7 +145,7 @@ var
   I: Integer;
 begin
   for I := FList.Count - 1 downto 0 do
-    if TWin(FList[I]).Id = Id then Exit(I);
+    if (TWin(FList[I]).Id = Id) and not TWin(FList[I]).Gone then Exit(I);
   Result := -1;
 end;
 
@@ -135,8 +162,12 @@ procedure TWinList.Add(Id: TWindow);
 var
   A: TXWindowAttributes;
   W: TWin;
+  I: Integer;
 begin
   if IndexOf(Id) >= 0 then Exit;
+  { X reuses ids: a new window retires the ghost of an old one }
+  for I := FList.Count - 1 downto 0 do
+    if At(I).Id = Id then Discard(At(I));
   if XGetWindowAttributes(FDpy, Id, @A) = 0 then Exit;
   W := TWin.Create;
   W.Id := Id;
@@ -149,6 +180,8 @@ begin
   W.ShapeStale := True;
   W.KindStale := True;
   W.Opacity := 1;
+  W.Cur := Rest;
+  W.Client := Id;
   if not W.InputOnly then
   begin
     W.Damage := XDamageCreate(FDpy, Id, XDamageReportNonEmpty);
@@ -157,6 +190,8 @@ begin
   FList.Add(W);
 end;
 
+{ A destroyed window that is on screen stays as a ghost until it has been
+  animated out; the caller discards it then. }
 procedure TWinList.Remove(Id: TWindow; Destroyed: Boolean);
 var
   I: Integer;
@@ -165,14 +200,28 @@ begin
   I := IndexOf(Id);
   if I < 0 then Exit;
   W := At(I);
-  FList.Delete(I);
-  FOnForget(W);
+  if Destroyed and W.Visible and (W.Copy <> 0) then
+  begin
+    W.Gone := True;
+    W.Mapped := False;
+    W.Damage := 0;       { freed by the server with the window }
+    if W.UnmappedAt = 0 then
+      if W.Anim.Kind <> akClose then W.UnmappedAt := 1;
+    Exit;
+  end;
   { the server frees a destroyed window's damage object itself }
   if (W.Damage <> 0) and not Destroyed then
   begin
     XDamageDestroy(FDpy, W.Damage);
     XShapeSelectInput(FDpy, W.Id, 0);
   end;
+  Discard(W);
+end;
+
+procedure TWinList.Discard(W: TWin);
+begin
+  FList.Remove(W);
+  FOnForget(W);
   W.Free;
 end;
 
@@ -183,17 +232,39 @@ begin
   W := Find(Id);
   if W = nil then Exit;
   W.Mapped := True;
+  W.UnmappedAt := 0;
+  W.HeldAt := 0;
+  W.Seen := False;
   W.PixStale := True;     { every map gets a new backing pixmap }
   W.KindStale := True;
 end;
 
-{ The last pixmap is kept: close and minimize animations will draw it }
+{ The last contents are kept: close and minimize animations draw them }
 procedure TWinList.UnmapWin(Id: TWindow);
 var
   W: TWin;
 begin
   W := Find(Id);
-  if W <> nil then W.Mapped := False;
+  if (W = nil) or not W.Mapped then Exit;
+  W.Mapped := False;
+  W.UnmappedAt := GetTickCount64;
+end;
+
+{ A frame's client was mapped or unmapped. The server reports the unmap before
+  it repaints the frame where the client was, so holding the copy here keeps
+  an empty frame out of the close animation. }
+procedure TWinList.ClientMapped(Id: TWindow; Mapped: Boolean);
+var
+  I: Integer;
+  W: TWin;
+begin
+  for I := 0 to FList.Count - 1 do
+  begin
+    W := At(I);
+    if (W.Client <> Id) or (W.Id = Id) or W.Gone then Continue;
+    if Mapped then W.HeldAt := 0
+    else if W.Mapped then W.HeldAt := GetTickCount64;
+  end;
 end;
 
 { Moves the entry at Index directly above the sibling (None = to the bottom) }
@@ -225,6 +296,7 @@ begin
   begin
     W.PixStale := True;
     W.ShapeStale := True;
+    W.HeldAt := 0;       { the frame changed shape itself (shading) }
   end;
   W.X := Ev.x; W.Y := Ev.y; W.W := Ev.width; W.H := Ev.height;
   W.Border := Ev.border_width;
@@ -377,6 +449,8 @@ begin
   TypeAtom := XInternAtom(FDpy, '_NET_WM_WINDOW_TYPE', False);
   Client := Search(W.Id, 3);
   if Client = None then Client := W.Id;
+  W.Client := Client;
+  if Client <> W.Id then XSelectInput(FDpy, Client, StructureNotifyMask);
   Kind := KnownType(Client);
   if Kind = '' then W.Fades := not IsTransient(Client)
   else W.Fades := (Kind = 'NORMAL') or (Kind = 'UTILITY');
@@ -399,6 +473,26 @@ begin
     Id := P;
   end;
   Result := None;
+end;
+
+{ True if the client is still there with a WM_STATE other than Withdrawn:
+  an unmap then means hidden (minimized, other workspace), not closed. }
+function TWinList.IsManaged(W: TWin): Boolean;
+var
+  Atom, AType: TAtom;
+  AFormat: cint;
+  N, After: culong;
+  Data: PByte;
+begin
+  Result := False;
+  Atom := XInternAtom(FDpy, 'WM_STATE', False);
+  Data := nil;
+  if (XGetWindowProperty(FDpy, W.Client, Atom, 0, 1, False, AnyPropertyType, @AType, @AFormat, @N, @After,
+      @Data) = Success) and (Data <> nil) then
+  begin
+    Result := (AFormat = 32) and (N >= 1) and (PCULong(Data)^ <> 0);
+    XFree(Data);
+  end;
 end;
 
 end.

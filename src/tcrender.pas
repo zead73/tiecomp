@@ -9,7 +9,7 @@ unit tcrender;
 interface
 
 uses
-  SysUtils, ctypes, x, xlib, xutil, xatom, gl, glext, glx, tcxext, tcwins, tclog;
+  SysUtils, ctypes, x, xlib, xutil, xatom, gl, glext, glx, tcxext, tcwins, tcanim, tclog;
 
 type
   TPixConfig = record
@@ -26,7 +26,9 @@ type
     FCtx: TGLXContext;
     FWidth, FHeight: Integer;
     FProg, FVao, FVbo: GLuint;
-    uScreen, uRect, uSub, uFlip, uAlpha, uOpacity: GLint;
+    uScreen, uRect, uSub, uFlip, uAlpha, uOpacity, uAnim: GLint;
+    FRead: GLuint;           { framebuffer the contents are copied through }
+    FCopyReported: array[Boolean] of Boolean;   { by "has alpha" }
     FVerts: Integer;
     FConfigs: array[0..32] of TPixConfig;
     FRootWin: TWin;          { the wallpaper, dressed up as a window }
@@ -38,6 +40,7 @@ type
     procedure DropPixmap(W: TWin);
     function Wrap(W: TWin; Pix: TPixmap; Depth: Integer): Boolean;
     procedure Prepare(Wins: TWinList; W: TWin);
+    procedure Snapshot(W: TWin);
     procedure Quad(W: TWin; SubX, SubY, SubW, SubH: Integer);
   public
     constructor Create(Dpy: PDisplay; Width, Height: Integer);
@@ -45,6 +48,8 @@ type
     procedure Resize(Width, Height: Integer);
     procedure LoadWallpaper;
     function IsWallpaperProperty(A: TAtom): Boolean;
+  public
+    KeepCopies: Boolean;     { some effect draws windows after they unmap }
     procedure Paint(Wins: TWinList);
     procedure Show;
     procedure Hide;
@@ -62,11 +67,13 @@ const
     'uniform vec2 uScreen;'#10 +
     'uniform vec4 uRect;'#10 +                     { window x y w h, screen pixels }
     'uniform vec4 uSub;'#10 +                      { part drawn, window pixels }
+    'uniform vec2 uAnim;'#10 +                     { scale about the centre, drop }
     'out vec2 vTex;'#10 +
     'void main() {'#10 +
     '  vec2 p = uSub.xy + aPos * uSub.zw;'#10 +
     '  vTex = p / uRect.zw;'#10 +
-    '  vec2 s = (uRect.xy + p) / uScreen;'#10 +
+    '  vec2 c = uRect.zw * 0.5;'#10 +
+    '  vec2 s = (uRect.xy + c + (p - c) * uAnim.x + vec2(0.0, uAnim.y)) / uScreen;'#10 +
     '  gl_Position = vec4(s.x * 2.0 - 1.0, 1.0 - s.y * 2.0, 0.0, 1.0);'#10 +
     '}'#10;
 
@@ -204,6 +211,9 @@ begin
   uFlip := glGetUniformLocation(FProg, 'uFlip');
   uAlpha := glGetUniformLocation(FProg, 'uAlpha');
   uOpacity := glGetUniformLocation(FProg, 'uOpacity');
+  uAnim := glGetUniformLocation(FProg, 'uAnim');
+  if not Assigned(glGenFramebuffers) then Die('framebuffer objects are needed');
+  glGenFramebuffers(1, @FRead);
 
   SetLength(Pts, Grid * Grid * 12);
   N := 0;
@@ -293,6 +303,8 @@ begin
   DropPixmap(W);
   if W.Tex <> 0 then glDeleteTextures(1, @W.Tex);
   W.Tex := 0;
+  if W.Copy <> 0 then glDeleteTextures(1, @W.Copy);
+  W.Copy := 0;
 end;
 
 function TRenderer.Wrap(W: TWin; Pix: TPixmap; Depth: Integer): Boolean;
@@ -335,7 +347,9 @@ end;
 procedure TRenderer.Prepare(Wins: TWinList; W: TWin);
 var
   Named: TPixmap;
+  Changed: Boolean;
 begin
+  Changed := W.PixStale or W.TexStale or (KeepCopies and (W.Copy = 0));
   if W.ShapeStale then Wins.RefreshShape(W);
   if W.TexStale then XDamageSubtract(FDpy, W.Damage, None, None);
   if W.PixStale then
@@ -353,6 +367,48 @@ begin
     glXBindTexImageEXT(FDpy, W.GlxPix, GLX_FRONT_LEFT_EXT, nil);
   end;
   W.TexStale := False;
+  if KeepCopies and Changed then Snapshot(W);
+end;
+
+{ Copies the bound pixmap into a texture of our own. Unmapping repaints a
+  window's pixmap (a frame loses its client first), and on real hardware the
+  bound texture follows, so animations draw this copy instead. }
+procedure TRenderer.Snapshot(W: TWin);
+var
+  State, Err: GLenum;
+begin
+  if W.GlxPix = 0 then Exit;
+  if W.Copy = 0 then
+  begin
+    glGenTextures(1, @W.Copy);
+    W.CopyW := 0;
+    glBindTexture(GL_TEXTURE_2D, W.Copy);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+  end;
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, FRead);
+  glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, W.Tex, 0);
+  glBindTexture(GL_TEXTURE_2D, W.Copy);
+  if (W.CopyW <> W.PixW) or (W.CopyH <> W.PixH) then
+  begin
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W.PixW, W.PixH, 0, GL_RGBA, GL_UNSIGNED_BYTE, nil);
+    W.CopyW := W.PixW;
+    W.CopyH := W.PixH;
+  end;
+  State := glCheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+  while glGetError() <> GL_NO_ERROR do ;
+  glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, W.PixW, W.PixH);
+  Err := glGetError();
+  { once per kind of window: whether this driver can copy a bound pixmap }
+  if not FCopyReported[W.HasAlpha] then
+  begin
+    FCopyReported[W.HasAlpha] := True;
+    Log(Format('window copy, alpha %d: framebuffer 0x%x, error 0x%x%s', [Ord(W.HasAlpha), State, Err,
+      BoolToStr((State = GL_FRAMEBUFFER_COMPLETE) and (Err = GL_NO_ERROR), ' (ok)', ' (FAILED)')]));
+  end;
+  glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
 end;
 
 procedure TRenderer.Quad(W: TWin; SubX, SubY, SubW, SubH: Integer);
@@ -411,7 +467,9 @@ end;
 
 procedure TRenderer.Paint(Wins: TWinList);
 var
-  I, J: Integer;
+  I, J, Width, Height: Integer;
+  Texture: GLuint;
+  Live: Boolean;
   W: TWin;
 begin
   glViewport(0, 0, FWidth, FHeight);
@@ -421,6 +479,7 @@ begin
   glBindVertexArray(FVao);
   glUniform2f(uScreen, FWidth, FHeight);
   glUniform1f(uOpacity, 1);    { the wallpaper }
+  glUniform2f(uAnim, 1, 0);
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   if FRootWin <> nil then
@@ -435,22 +494,45 @@ begin
   for I := 0 to Wins.Count - 1 do
   begin
     W := Wins.At(I);
-    if W.InputOnly or not W.Mapped then Continue;
+    if W.InputOnly or not W.Visible then Continue;
     if (W.X >= FWidth) or (W.Y >= FHeight) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0) then Continue;
-    Prepare(Wins, W);
-    if W.GlxPix = 0 then Continue;
-    glBindTexture(GL_TEXTURE_2D, W.Tex);
-    glUniform4f(uRect, W.X, W.Y, W.OuterW, W.OuterH);
+    { an unmapped window can only be drawn from what was kept of it }
+    Live := W.Mapped and ((W.HeldAt = 0) or (W.Copy = 0));
+    if Live then Prepare(Wins, W);
+    if Live and (W.GlxPix <> 0) then
+    begin
+      Width := W.OuterW;
+      Height := W.OuterH;
+      Texture := W.Tex;
+    end
+    else if not Live and (W.Copy <> 0) then
+    begin
+      Width := W.CopyW;
+      Height := W.CopyH;
+      Texture := W.Copy;
+    end
+    else Continue;
+    glBindTexture(GL_TEXTURE_2D, Texture);
+    glUniform4f(uRect, W.X, W.Y, Width, Height);
     glUniform1i(uFlip, Ord(not W.YInverted));
     glUniform1i(uAlpha, Ord(W.HasAlpha));
     glUniform1f(uOpacity, W.Opacity);
+    glUniform2f(uAnim, W.Cur.Scale, W.Cur.Dy);
+    { slides stay inside the window's own rectangle (GL counts from below) }
+    if W.Anim.Kind in [akShow, akHide] then
+    begin
+      glEnable(GL_SCISSOR_TEST);
+      glScissor(W.X, FHeight - W.Y - Height, Width, Height);
+    end;
     { shape rectangles are relative to the inside of the border; what lies
       outside them in the pixmap is undefined and must not be drawn }
     if W.Shaped then
       for J := 0 to High(W.Rects) do
         Quad(W, W.Rects[J].x + W.Border, W.Rects[J].y + W.Border, W.Rects[J].width, W.Rects[J].height)
     else
-      Quad(W, 0, 0, W.OuterW, W.OuterH);
+      Quad(W, 0, 0, Width, Height);
+    glDisable(GL_SCISSOR_TEST);
+    Inc(W.Anim.Frames);
   end;
   glXSwapBuffers(FDpy, FOut);
 end;
