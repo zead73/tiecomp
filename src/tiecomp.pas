@@ -1,8 +1,8 @@
 program tiecomp;
 
 { tiecomp: an X11 compositor. Draws the screen with ARGB and shaped windows,
-  vsync, fullscreen bypass, focus opacity, fades and window animations,
-  adjusted live over a socket.
+  vsync, fullscreen bypass, focus opacity, fades, window animations and
+  wobbly windows, adjusted live over a socket.
 
     tiecomp                    run as the compositor
     tiecomp --msg COMMAND...   send one command to the running one
@@ -12,10 +12,10 @@ program tiecomp;
 
 uses
   ctypes, SysUtils, Math, BaseUnix, x, xlib, tcxext, tcwins, tcrender, tclog,
-  tcconf, tcsock, tcanim;
+  tcconf, tcsock, tcanim, tcwobble;
 
 const
-  Version = '0.3.0';
+  Version = '0.4.0';
   BypassDelay = 300;       { ms a window must stay fullscreen before unredirecting }
   WatchdogSeconds = 5;     { SIGALRM kills a hung compositor, freeing the screen }
   UnmapGrace = 20;         { ms given the window manager to say why it unmapped }
@@ -35,13 +35,16 @@ type
     Redirected: Boolean;
     FullSince: QWord;      { 0 = nothing fullscreen on top }
     Server: TServer;
-    ActiveAtom, ClientsAtom: TAtom;
+    ActiveAtom, ClientsAtom, MoveAtom: TAtom;
     ActiveTop: TWindow;    { root child holding the focused window }
     FocusStale: Boolean;
     Animating: Boolean;    { something is moving: keep painting }
     Waiting: Boolean;      { an unmap is not yet classified }
     Frozen: Double;        { debugging: hold animations at this progress, or -1 }
     function OnCommand(const Line: string): string;
+    procedure MoveHint(var Ev: TXClientMessageEvent);
+    procedure Configured(var Ev: TXConfigureEvent);
+    procedure RunWobble(W: TWin; Millis: Double);
     procedure UpdateOpacity;
     procedure MapWindow(Id: TWindow);
     procedure Classify(W: TWin);
@@ -84,6 +87,7 @@ function TApp.OnCommand(const Line: string): string;
 var
   Changed: Boolean;
   Value: string;
+  I: Integer;
 begin
   { "freeze P" holds every animation at progress P, so tests can look at it;
     not a setting, and only there when debugging }
@@ -95,8 +99,49 @@ begin
     Dirty := True;
     Exit('ok'#10);
   end;
+  { "step MS" runs the wobble springs that far while frozen }
+  if (GetEnvironmentVariable('TIECOMP_DEBUG') <> '') and (Copy(Line, 1, 5) = 'step ') then
+  begin
+    for I := 0 to Wins.Count - 1 do RunWobble(Wins.At(I), StrToIntDef(Trim(Copy(Line, 6, MaxInt)), 0));
+    Dirty := True;
+    Exit('ok'#10);
+  end;
   Result := Command(Line, Changed);
   if Changed then Dirty := True;
+end;
+
+{ tiewm telling us a drag started or ended (see _TIECOMP_S<screen>) }
+procedure TApp.MoveHint(var Ev: TXClientMessageEvent);
+var
+  W: TWin;
+begin
+  W := Wins.Find(Ev.data.l[0]);
+  if (W = nil) or W.InputOnly then Exit;
+  Debug(Format('move hint 0x%x start %d grab %d,%d', [W.Id, Ev.data.l[1], Ev.data.l[2], Ev.data.l[3]]));
+  if Ev.data.l[1] = 0 then WobbleRelease(W.Wobble)
+  else if (Values[siWobble] > 0) and W.Mapped then
+    WobbleGrab(W.Wobble, Ev.data.l[2] / Max(1, W.OuterW), Ev.data.l[3] / Max(1, W.OuterH));
+end;
+
+{ A held window that moves leaves its free points behind }
+procedure TApp.Configured(var Ev: TXConfigureEvent);
+var
+  W: TWin;
+  OldX, OldY: Integer;
+begin
+  W := Wins.Find(Ev.window);
+  if W = nil then Exit;
+  OldX := W.X;
+  OldY := W.Y;
+  Wins.Configure(Ev);
+  if W.Wobble.Held and W.Mapped and Redirected and ((W.X <> OldX) or (W.Y <> OldY)) then
+    WobbleMove(W.Wobble, (W.X - OldX) * Values[siWobble], (W.Y - OldY) * Values[siWobble], GetTickCount64);
+end;
+
+procedure TApp.RunWobble(W: TWin; Millis: Double);
+begin
+  if WobbleRun(W.Wobble, Millis, Values[siStiffness], Values[siFriction]) and not W.Wobble.Held then
+    Debug(Format('wobble settled after %d ms', [W.Wobble.Age]));
 end;
 
 function TimeOf(Kind: TAnimKind): Double;
@@ -242,6 +287,15 @@ begin
       else Animating := Animating or (Frozen < 0);
     end;
     W.Opacity := W.Faded * W.Cur.Alpha;
+
+    if W.Wobble.Active and (Frozen < 0) then
+    begin
+      { a stall must not turn into one huge leap }
+      RunWobble(W, Min(100, Now - W.Wobble.Last));
+      W.Wobble.Last := Now;
+      Animating := Animating or W.Wobble.Active;
+      Dirty := True;
+    end;
   end;
 end;
 
@@ -331,6 +385,10 @@ begin
   XSetSelectionOwner(Dpy, CmAtom, Owner, CurrentTime);
   if XGetSelectionOwner(Dpy, CmAtom) <> Owner then Die('cannot own ' + Name);
 
+  { a second selection of our own: tiewm sends move hints to its owner }
+  XSetSelectionOwner(Dpy, XInternAtom(Dpy, PChar('_TIECOMP_S' + IntToStr(Scr)), False), Owner, CurrentTime);
+  MoveAtom := XInternAtom(Dpy, '_TIECOMP_MOVE', False);
+
   XCompositeRedirectSubwindows(Dpy, Root, CompositeRedirectManual);
   Redirected := True;
   Render := TRenderer.Create(Dpy, Width, Height);
@@ -406,7 +464,7 @@ begin
           Height := Ev.xconfigure.height;
           Render.Resize(Width, Height);
         end
-        else Wins.Configure(Ev.xconfigure);
+        else Configured(Ev.xconfigure);
       end;
     CirculateNotify:
       Wins.Circulate(Ev.xcirculate.window, Ev.xcirculate.place = PlaceOnTop);
@@ -422,6 +480,9 @@ begin
         else if Render.IsWallpaperProperty(Ev.xproperty.atom) then Render.LoadWallpaper
         else Exit;
       end;
+    ClientMessage:
+      if (Ev.xclient.message_type = MoveAtom) and (Ev.xclient.format = 32) then MoveHint(Ev.xclient)
+      else Exit;
     SelectionClear:
       begin
         Log('lost the compositor selection');
@@ -445,7 +506,7 @@ begin
     W := Wins.At(I);
     if W.InputOnly or not W.Visible then Continue;
     if (W.X >= Width) or (W.Y >= Height) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0) then Continue;
-    if not W.Mapped or (W.Anim.Kind <> akNone) then Exit(False);
+    if not W.Mapped or (W.Anim.Kind <> akNone) or W.Wobble.Active then Exit(False);
     if W.ShapeStale then Wins.RefreshShape(W);
     Exit((W.Depth <> 32) and (W.Opacity >= 1) and not W.Shaped and (W.X <= 0) and (W.Y <= 0)
       and (W.X + W.OuterW >= Width) and (W.Y + W.OuterH >= Height));

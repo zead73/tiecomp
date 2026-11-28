@@ -9,7 +9,7 @@ interface
 
 type
   TSettingId = (siActiveOpacity, siInactiveOpacity, siFadeTime, siOpenTime, siOpenScale, siCloseTime,
-    siCloseScale, siShowTime, siHideTime);
+    siCloseScale, siShowTime, siHideTime, siWobble, siStiffness, siFriction);
 
   TSetting = record
     Name: string;
@@ -28,7 +28,10 @@ const
     (Name: 'close_time';  Min: 0; Max: 3; Step: 0.01; Default: 0.2;  Descr: 'Close animation time (s)'),
     (Name: 'close_scale'; Min: 0.5; Max: 1; Step: 0.01; Default: 0.9; Descr: 'Close: final size'),
     (Name: 'show_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.25; Descr: 'Restore slide time (s)'),
-    (Name: 'hide_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.25; Descr: 'Minimize slide time (s)'));
+    (Name: 'hide_time';   Min: 0; Max: 3; Step: 0.01; Default: 0.25; Descr: 'Minimize slide time (s)'),
+    (Name: 'wobble';           Min: 0;  Max: 1;   Step: 0.05; Default: 1;   Descr: 'Wobbly windows: amount'),
+    (Name: 'wobble_stiffness'; Min: 20; Max: 400; Step: 5;    Default: 120; Descr: 'Wobble stiffness'),
+    (Name: 'wobble_friction';  Min: 2;  Max: 30;  Step: 0.5;  Default: 8;   Descr: 'Wobble friction'));
 
 var
   Values: array[TSettingId] of Double;

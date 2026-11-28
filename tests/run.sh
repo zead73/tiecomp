@@ -49,6 +49,7 @@ tell() { local name=$1; shift; echo "$*" >&${IN[$name]}; }
 # the earlier checks look at exact pixels, so every effect is switched off
 mkdir -p $O/cfg
 printf '%s_time = 0\n' fade open close show hide >$TIECOMP_CONFIG
+echo 'wobble = 0' >>$TIECOMP_CONFIG
 comp() {
   TIECOMP_DEBUG=1 out/tiecomp >$O/$1.log 2>&1 &
   TC=$!
@@ -230,8 +231,8 @@ PANEL=$!
 PIDS+=($PANEL)
 sleep 3
 import -window root $O/panel.png
-# the second slider of a 520x590 window centred on 800x600
-tell red click 360 109
+# the second slider of a 520x522 window centred on 800x600
+tell red click 360 143
 sleep 0.3
 tell red key Home
 sleep 0.3
@@ -246,7 +247,7 @@ reply "one step on the slider" "value 0.99" get inactive_opacity
 reply "value set from outside" ok set inactive_opacity 0.5
 sleep 1.5
 import -window root $O/panel2.png
-tell red click 195 545     # Save
+tell red click 195 511     # Save
 sleep 0.5
 grep -q '^inactive_opacity = 0.5$' $TIECOMP_CONFIG 2>/dev/null && ok "panel Save writes the config" || bad "panel Save"
 pkill -P $PANEL 2>/dev/null; kill $PANEL 2>/dev/null

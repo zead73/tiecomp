@@ -1,7 +1,7 @@
 # tiecomp (working name): plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display.
+Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display. Phase 4 done in nested sessions only.
 
 ## Decided
 
@@ -36,13 +36,12 @@ while `_TIECOMP_S0` is owned, so under picom nothing changes.
 
 Client messages to the selection owner:
 
-| Message | Data | Sent from |
-|---|---|---|
-| move begin | frame, grab point | `BeginDrag` (move only), keyboard move |
-| move end | frame | `EndDrag`, end of keyboard move |
-| desktop switch | from, to | `SwitchDesktop`, before it changes anything |
+| Message | Data | Sent from | State |
+|---|---|---|---|
+| `_TIECOMP_MOVE` | frame, 1 = begin / 0 = end, grab point in the frame | `BeginDrag` (move only), `EndDrag` | done (phase 4) |
+| desktop switch | from, to | `SwitchDesktop`, before it changes anything | phase 5 |
 
-Window positions during a move come from ordinary `ConfigureNotify` events.
+Keyboard moves send nothing. Window positions during a move come from ordinary `ConfigureNotify`.
 
 ### Off-desktop windows (needed for the cube)
 
@@ -181,6 +180,17 @@ LXQt apps in Xephyr :3).
 After the phase 3 trial, picom was not running; the script's restart step had not run. Cause not
 confirmed (likely the terminal running it was closed). `trial.sh` now does the swap in its own
 session, so closing the terminal cannot stop it; `tests/trialtest.sh` checks that on Xvfb.
+
+## Phase 4 results (2026-11-27)
+
+- Wobbly windows: a 4x4 spring grid per window (`src/tcwobble.pas`), bent in the vertex shader with
+  Catmull-Rom curves. Settings `wobble` (amount, 0 = off), `wobble_stiffness`, `wobble_friction`.
+  Resize, unmap and shade flatten the window. Keyboard moves and resizing do not wobble.
+- tiewm side: branch `compositor-hints` in `../tiewm`.
+- `tests/wobble.sh` (22 checks, Xvfb :90): held frames via `freeze` and `step`, a real drag with the
+  branch tiewm, and tiewm 0.5.1 behaving as before.
+- The feel (stiffness, friction) has not been judged by hand, and nothing here has run on the GPU.
+- To get it on the real desktop: tiewm must be committed, packaged and reinstalled.
 
 ## Safety and testing
 

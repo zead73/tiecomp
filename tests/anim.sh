@@ -65,7 +65,7 @@ PY
 read EA ED <<<"$(sed -n 11p $O/curves.txt)"
 calc() { python3 -c "print(round($1))"; }
 
-printf 'open_time = 2\nclose_time = 2\nshow_time = 2\nhide_time = 2\nfade_time = 2\nopen_scale = 0.5\nclose_scale = 0.5\n' >$TIECOMP_CONFIG
+printf 'open_time = 2\nclose_time = 2\nshow_time = 2\nhide_time = 2\nfade_time = 2\nopen_scale = 0.5\nclose_scale = 0.5\nwobble = 0\n' >$TIECOMP_CONFIG
 client wall 780 580 10 10 000000 --override
 tell wall wallpaper 000000
 out/tiecomp >$O/comp.log 2>&1 &
@@ -144,8 +144,9 @@ tell full quit
 sleep 2.5
 
 # --- under the real tiewm: its event order decides open, hide and close ---
-if [ -x /usr/bin/tiewm ]; then
-  TIEWM_CONFIG=$PWD/$O/tiewm.conf TIEWM_LOG=$PWD/$O/tiewm.log /usr/bin/tiewm >$O/wm.out 2>&1 &
+TIEWM=${TIEWM:-/usr/bin/tiewm}
+if [ -x "$TIEWM" ]; then
+  TIEWM_CONFIG=$PWD/$O/tiewm.conf TIEWM_LOG=$PWD/$O/tiewm.log "$TIEWM" >$O/wm.out 2>&1 &
   PIDS+=($!)
   sleep 1.5
   for k in open close show hide; do msg set ${k}_time 0.3; done

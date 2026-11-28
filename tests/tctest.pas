@@ -16,6 +16,7 @@ program tctest;
             color RRGGBB | click X Y (XTest, screen position) |
             activate (names this window in _NET_ACTIVE_WINDOW) | deactivate |
             key KEYSYM (XTest) |
+            hint 1|0 GX GY (send tiewm's move hint for this window) |
             iconify | desktop N | present (the last three ask the window manager;
             present is a _NET_ACTIVE_WINDOW request) |
             wallpaper RRGGBB (sets the root pixmap and _XROOTPMAP_ID) | quit }
@@ -98,6 +99,25 @@ begin
   XSendEvent(Dpy, DefaultRootWindow(Dpy), False, SubstructureRedirectMask or SubstructureNotifyMask, @E);
 end;
 
+procedure Hint(Start, GX, GY: clong);
+var
+  E: TXEvent;
+  Owner: TWindow;
+begin
+  Owner := XGetSelectionOwner(Dpy, XInternAtom(Dpy, '_TIECOMP_S0', False));
+  if Owner = None then Exit;
+  FillChar(E, SizeOf(E), 0);
+  E.xclient._type := ClientMessage;
+  E.xclient.window := Win;
+  E.xclient.message_type := XInternAtom(Dpy, '_TIECOMP_MOVE', False);
+  E.xclient.format := 32;
+  E.xclient.data.l[0] := Win;
+  E.xclient.data.l[1] := Start;
+  E.xclient.data.l[2] := GX;
+  E.xclient.data.l[3] := GY;
+  XSendEvent(Dpy, Owner, False, 0, @E);
+end;
+
 procedure Command(const Line: string);
 var
   P: TStringList;
@@ -134,6 +154,7 @@ begin
           XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 1, 0);
           XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 0, 0);
         end;
+      'hint': Hint(N(1), N(2), N(3));
       'iconify': XIconifyWindow(Dpy, Win, DefaultScreen(Dpy));
       'desktop': Ask('_NET_CURRENT_DESKTOP', DefaultRootWindow(Dpy), N(1), 0);
       'present': Ask('_NET_ACTIVE_WINDOW', Win, 2, 0);

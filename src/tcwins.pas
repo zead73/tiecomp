@@ -9,7 +9,7 @@ unit tcwins;
 interface
 
 uses
-  SysUtils, Classes, ctypes, x, xlib, tcxext, tcanim;
+  SysUtils, Classes, ctypes, x, xlib, tcxext, tcanim, tcwobble;
 
 type
   TWin = class
@@ -50,6 +50,7 @@ type
     UnmappedAt: QWord;    { not yet known whether this was a close or a hide }
     Hidden: Boolean;      { the next map restores rather than opens }
     Gone: Boolean;        { no longer a window: only kept to finish animating }
+    Wobble: TWobble;
     HeldAt: QWord;        { the client left: stop updating the copy until we see why }
     function OuterW: Integer;
     function OuterH: Integer;
@@ -248,6 +249,7 @@ begin
   if (W = nil) or not W.Mapped then Exit;
   W.Mapped := False;
   W.UnmappedAt := GetTickCount64;
+  WobbleReset(W.Wobble);
 end;
 
 { A frame's client was mapped or unmapped. The server reports the unmap before
@@ -297,6 +299,7 @@ begin
     W.PixStale := True;
     W.ShapeStale := True;
     W.HeldAt := 0;       { the frame changed shape itself (shading) }
+    WobbleReset(W.Wobble);
   end;
   W.X := Ev.x; W.Y := Ev.y; W.W := Ev.width; W.H := Ev.height;
   W.Border := Ev.border_width;

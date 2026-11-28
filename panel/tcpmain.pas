@@ -21,6 +21,7 @@ type
   TPanelForm = class(TForm)
   private
     FRows: TFPList;
+    FBox: TScrollBox;     { the rows scroll, so more settings do not grow the window }
     FStatus: TLabel;
     FSave, FRevert, FDefaults: TButton;
     FTimer: TTimer;
@@ -46,6 +47,7 @@ implementation
 const
   PanelWidth = 520;
   RowHeight = 56;
+  ButtonSpace = 150;   { screen height kept for the buttons, title and panel }
   Margin = 12;
 
 var
@@ -60,6 +62,11 @@ begin
   ClientWidth := PanelWidth;
   ClientHeight := 100;
 
+  FBox := TScrollBox.Create(Self);
+  FBox.Parent := Self;
+  FBox.BorderStyle := bsNone;
+  FBox.SetBounds(0, 0, PanelWidth, Margin + RowHeight);
+  FBox.HorzScrollBar.Visible := False;
   FStatus := TLabel.Create(Self);
   FStatus.Parent := Self;
   FSave := AddButton('Save', Margin, @SaveClick);
@@ -166,20 +173,20 @@ begin
         R.Default := Number(6);
         if R.Step <= 0 then R.Step := 0.01;
         R.Caption := TLabel.Create(Self);
-        R.Caption.Parent := Self;
+        R.Caption.Parent := FBox;
         R.Caption.Caption := Words[8];
         for K := 9 to Words.Count - 1 do R.Caption.Caption := R.Caption.Caption + ' ' + Words[K];
         R.Caption.SetBounds(Margin, Margin + FRows.Count * RowHeight, 300, 20);
         R.Bar := TTrackBar.Create(Self);
-        R.Bar.Parent := Self;
-        R.Bar.SetBounds(Margin, Margin + FRows.Count * RowHeight + 22, PanelWidth - 90, 28);
+        R.Bar.Parent := FBox;
+        R.Bar.SetBounds(Margin, Margin + FRows.Count * RowHeight + 22, PanelWidth - 104, 28);
         R.Bar.TickStyle := tsNone;
         R.Bar.Min := 0;
         R.Bar.Max := Round((R.Max - R.Min) / R.Step);
         R.Bar.PageSize := Math.Max(1, R.Bar.Max div 10);
         R.Value := TLabel.Create(Self);
-        R.Value.Parent := Self;
-        R.Value.SetBounds(PanelWidth - 66, Margin + FRows.Count * RowHeight + 26, 54, 20);
+        R.Value.Parent := FBox;
+        R.Value.SetBounds(PanelWidth - 80, Margin + FRows.Count * RowHeight + 26, 54, 20);
         ShowValue(R, Number(7));
         R.Bar.OnChange := @BarChange;
         FRows.Add(R);
@@ -191,7 +198,9 @@ begin
     Words.Free;
     Lines.Free;
   end;
-  Bottom := Margin + FRows.Count * RowHeight + 8;
+  { as many rows as the screen has room for; the rest scroll }
+  FBox.Height := Margin + Math.Min(FRows.Count, Math.Max(1, (Screen.Height - ButtonSpace) div RowHeight)) * RowHeight;
+  Bottom := FBox.Height + 8;
   FSave.Top := Bottom;
   FRevert.Top := Bottom;
   FDefaults.Top := Bottom;

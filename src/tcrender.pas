@@ -9,7 +9,7 @@ unit tcrender;
 interface
 
 uses
-  SysUtils, ctypes, x, xlib, xutil, xatom, gl, glext, glx, tcxext, tcwins, tcanim, tclog;
+  SysUtils, ctypes, x, xlib, xutil, xatom, gl, glext, glx, tcxext, tcwins, tcanim, tcwobble, tclog;
 
 type
   TPixConfig = record
@@ -26,16 +26,20 @@ type
     FCtx: TGLXContext;
     FWidth, FHeight: Integer;
     FProg, FVao, FVbo: GLuint;
-    uScreen, uRect, uSub, uFlip, uAlpha, uOpacity, uAnim: GLint;
+    uScreen, uRect, uSub, uFlip, uAlpha, uOpacity, uAnim, uWobbly, uNodes: GLint;
     FRead: GLuint;           { framebuffer the contents are copied through }
     FCopyReported: array[Boolean] of Boolean;   { by "has alpha" }
     FVerts: Integer;
+    FMeshVao, FMeshVbo: GLuint;    { the finely divided quad wobbling windows use }
+    FMeshVerts: Integer;
+    FBent: Boolean;                { the window being drawn is wobbling }
     FConfigs: array[0..32] of TPixConfig;
     FRootWin: TWin;          { the wallpaper, dressed up as a window }
     FRootAtoms: array[0..1] of TAtom;
     procedure ClickThrough(W: TWindow);
     procedure MakeOutput;
     procedure MakeProgram;
+    procedure MakeMesh(Cells: Integer; out Vao, Vbo: GLuint; out Verts: Integer);
     function PixConfig(Depth: Integer): TPixConfig;
     procedure DropPixmap(W: TWin);
     function Wrap(W: TWin; Pix: TPixmap; Depth: Integer): Boolean;
@@ -59,7 +63,7 @@ type
 implementation
 
 const
-  Grid = 1;     { cells per side; wobbly raises this }
+  WobbleCells = 24;     { per side, for a wobbling window }
 
   VertexSrc: PChar =
     '#version 330'#10 +
@@ -69,11 +73,33 @@ const
     'uniform vec4 uSub;'#10 +                      { part drawn, window pixels }
     'uniform vec2 uAnim;'#10 +                     { scale about the centre, drop }
     'out vec2 vTex;'#10 +
+    'uniform bool uWobbly;'#10 +
+    'uniform vec2 uNodes[16];'#10 +                { offsets, row by row }
+    { a smooth curve through four values, for t in 0..1 }
+    'vec4 weights(float u) {'#10 +
+    '  return 0.5 * vec4(-u*u*u + 2.0*u*u - u, 3.0*u*u*u - 5.0*u*u + 2.0,'#10 +
+    '                    -3.0*u*u*u + 4.0*u*u + u, u*u*u - u*u);'#10 +
+    '}'#10 +
+    { Catmull-Rom along one axis; beyond the ends the line is continued }
+    'vec2 curve(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float t) {'#10 +
+    '  float x = clamp(t, 0.0, 1.0) * 3.0;'#10 +
+    '  int s = int(min(floor(x), 2.0));'#10 +
+    '  vec2 p[6] = vec2[6](2.0*p0 - p1, p0, p1, p2, p3, 2.0*p3 - p2);'#10 +
+    '  vec4 w = weights(x - float(s));'#10 +
+    '  return w.x*p[s] + w.y*p[s+1] + w.z*p[s+2] + w.w*p[s+3];'#10 +
+    '}'#10 +
+    'vec2 bend(vec2 t) {'#10 +
+    '  vec2 r[4];'#10 +
+    '  for (int j = 0; j < 4; j++)'#10 +
+    '    r[j] = curve(uNodes[j*4], uNodes[j*4+1], uNodes[j*4+2], uNodes[j*4+3], t.x);'#10 +
+    '  return curve(r[0], r[1], r[2], r[3], t.y);'#10 +
+    '}'#10 +
     'void main() {'#10 +
     '  vec2 p = uSub.xy + aPos * uSub.zw;'#10 +
     '  vTex = p / uRect.zw;'#10 +
     '  vec2 c = uRect.zw * 0.5;'#10 +
     '  vec2 s = (uRect.xy + c + (p - c) * uAnim.x + vec2(0.0, uAnim.y)) / uScreen;'#10 +
+    '  if (uWobbly) s += bend(vTex) / uScreen;'#10 +
     '  gl_Position = vec4(s.x * 2.0 - 1.0, 1.0 - s.y * 2.0, 0.0, 1.0);'#10 +
     '}'#10;
 
@@ -183,16 +209,6 @@ procedure TRenderer.MakeProgram;
 var
   V, F: GLuint;
   Ok: GLint;
-  Pts: array of GLfloat;
-  I, J, K, N: Integer;
-
-  procedure Point(PX, PY: Integer);
-  begin
-    Pts[N] := PX / Grid;
-    Pts[N + 1] := PY / Grid;
-    Inc(N, 2);
-  end;
-
 begin
   Load_GL_version_2_0;
   Load_GL_version_3_0;
@@ -212,24 +228,42 @@ begin
   uAlpha := glGetUniformLocation(FProg, 'uAlpha');
   uOpacity := glGetUniformLocation(FProg, 'uOpacity');
   uAnim := glGetUniformLocation(FProg, 'uAnim');
+  uWobbly := glGetUniformLocation(FProg, 'uWobbly');
+  uNodes := glGetUniformLocation(FProg, 'uNodes');
   if not Assigned(glGenFramebuffers) then Die('framebuffer objects are needed');
   glGenFramebuffers(1, @FRead);
+  MakeMesh(1, FVao, FVbo, FVerts);
+  MakeMesh(WobbleCells, FMeshVao, FMeshVbo, FMeshVerts);
+end;
 
-  SetLength(Pts, Grid * Grid * 12);
+{ A unit square cut into Cells x Cells pieces }
+procedure TRenderer.MakeMesh(Cells: Integer; out Vao, Vbo: GLuint; out Verts: Integer);
+var
+  Pts: array of GLfloat;
+  I, J, N: Integer;
+
+  procedure Point(PX, PY: Integer);
+  begin
+    Pts[N] := PX / Cells;
+    Pts[N + 1] := PY / Cells;
+    Inc(N, 2);
+  end;
+
+begin
+  SetLength(Pts, Cells * Cells * 12);
   N := 0;
-  for J := 0 to Grid - 1 do
-    for I := 0 to Grid - 1 do
+  for J := 0 to Cells - 1 do
+    for I := 0 to Cells - 1 do
     begin
       Point(I, J); Point(I + 1, J); Point(I, J + 1);
       Point(I, J + 1); Point(I + 1, J); Point(I + 1, J + 1);
     end;
-  FVerts := N div 2;
-  K := N * SizeOf(GLfloat);
-  glGenVertexArrays(1, @FVao);
-  glBindVertexArray(FVao);
-  glGenBuffers(1, @FVbo);
-  glBindBuffer(GL_ARRAY_BUFFER, FVbo);
-  glBufferData(GL_ARRAY_BUFFER, K, @Pts[0], GL_STATIC_DRAW);
+  Verts := N div 2;
+  glGenVertexArrays(1, @Vao);
+  glBindVertexArray(Vao);
+  glGenBuffers(1, @Vbo);
+  glBindBuffer(GL_ARRAY_BUFFER, Vbo);
+  glBufferData(GL_ARRAY_BUFFER, N * SizeOf(GLfloat), @Pts[0], GL_STATIC_DRAW);
   glEnableVertexAttribArray(0);
   glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, nil);
 end;
@@ -414,7 +448,8 @@ end;
 procedure TRenderer.Quad(W: TWin; SubX, SubY, SubW, SubH: Integer);
 begin
   glUniform4f(uSub, SubX, SubY, SubW, SubH);
-  glDrawArrays(GL_TRIANGLES, 0, FVerts);
+  if FBent then glDrawArrays(GL_TRIANGLES, 0, FMeshVerts)
+  else glDrawArrays(GL_TRIANGLES, 0, FVerts);
 end;
 
 procedure TRenderer.LoadWallpaper;
@@ -471,6 +506,8 @@ var
   Texture: GLuint;
   Live: Boolean;
   W: TWin;
+  K: Integer;
+  Offsets: array[0..Nodes * Nodes * 2 - 1] of GLfloat;
 begin
   glViewport(0, 0, FWidth, FHeight);
   glClearColor(0.18, 0.2, 0.25, 1);
@@ -480,6 +517,8 @@ begin
   glUniform2f(uScreen, FWidth, FHeight);
   glUniform1f(uOpacity, 1);    { the wallpaper }
   glUniform2f(uAnim, 1, 0);
+  glUniform1i(uWobbly, 0);
+  FBent := False;
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   if FRootWin <> nil then
@@ -495,7 +534,9 @@ begin
   begin
     W := Wins.At(I);
     if W.InputOnly or not W.Visible then Continue;
-    if (W.X >= FWidth) or (W.Y >= FHeight) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0) then Continue;
+    { a bent window reaches outside its rectangle }
+    if not W.Wobble.Active and
+      ((W.X >= FWidth) or (W.Y >= FHeight) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0)) then Continue;
     { an unmapped window can only be drawn from what was kept of it }
     Live := W.Mapped and ((W.HeldAt = 0) or (W.Copy = 0));
     if Live then Prepare(Wins, W);
@@ -518,6 +559,19 @@ begin
     glUniform1i(uAlpha, Ord(W.HasAlpha));
     glUniform1f(uOpacity, W.Opacity);
     glUniform2f(uAnim, W.Cur.Scale, W.Cur.Dy);
+    FBent := W.Wobble.Active;
+    glUniform1i(uWobbly, Ord(FBent));
+    if FBent then
+    begin
+      for K := 0 to Nodes * Nodes - 1 do
+      begin
+        Offsets[K * 2] := W.Wobble.Node[K mod Nodes, K div Nodes].X;
+        Offsets[K * 2 + 1] := W.Wobble.Node[K mod Nodes, K div Nodes].Y;
+      end;
+      glUniform2fv(uNodes, Nodes * Nodes, @Offsets[0]);
+      glBindVertexArray(FMeshVao);
+    end
+    else glBindVertexArray(FVao);
     { slides stay inside the window's own rectangle (GL counts from below) }
     if W.Anim.Kind in [akShow, akHide] then
     begin
