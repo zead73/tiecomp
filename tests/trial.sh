@@ -1,11 +1,12 @@
 #!/bin/bash
-# Timed trial on the REAL display: stops picom, runs tiecomp for 30 seconds,
+# Timed trial on the REAL display: stops picom, runs tiecomp for 30 seconds
+# (TRIAL_SECS=N for longer, e.g. to try the panel, out/tcpanel, meanwhile),
 # restarts picom exactly as it was. tiecomp is SIGKILLed when the time is up,
 # so a hang cannot keep the screen. The screenshot stays in out/trial/.
 set -u
 cd "$(dirname "$0")/.." || exit 1
 export DISPLAY="${TRIAL_DISPLAY:-:0}"
-O=out/trial; SECS=30
+O=out/trial; SECS=${TRIAL_SECS:-30}
 mkdir -p $O
 [ -x out/tiecomp ] || { echo "run ./build.sh first"; exit 1; }
 PID=$(pgrep -x picom) || { echo "picom is not running"; exit 1; }

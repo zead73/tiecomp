@@ -420,7 +420,7 @@ begin
   glUseProgram(FProg);
   glBindVertexArray(FVao);
   glUniform2f(uScreen, FWidth, FHeight);
-  glUniform1f(uOpacity, 1);
+  glUniform1f(uOpacity, 1);    { the wallpaper }
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
   if FRootWin <> nil then
@@ -443,6 +443,7 @@ begin
     glUniform4f(uRect, W.X, W.Y, W.OuterW, W.OuterH);
     glUniform1i(uFlip, Ord(not W.YInverted));
     glUniform1i(uAlpha, Ord(W.HasAlpha));
+    glUniform1f(uOpacity, W.Opacity);
     { shape rectangles are relative to the inside of the border; what lies
       outside them in the pixmap is undefined and must not be drawn }
     if W.Shaped then

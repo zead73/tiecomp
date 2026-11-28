@@ -1,7 +1,7 @@
 # tiecomp (working name): plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial).
+Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phase 2 done; not yet run on the real display.
 
 ## Decided
 
@@ -59,9 +59,27 @@ Minimized windows stay unmapped.
 
 ## Control socket
 
-Unix socket `$XDG_RUNTIME_DIR/tiecomp.sock`, line based: `list`, `get`, `set`, `save`, `reload`.
-`list` returns each setting's type, range and default, so the panel builds its sliders from it and a
-new effect needs no panel change. Settings persist in `~/.config/tiecomp/tiecomp.conf`.
+Unix socket `$XDG_RUNTIME_DIR/tiecomp-<display>.sock` (override: `TIECOMP_SOCKET`), mode 600, one
+command per line. Every reply ends in `ok` or `err <why>`. `tiecomp --msg <command>` sends one.
+
+| Command | Reply |
+|---|---|
+| `list` | one `setting NAME float MIN MAX STEP DEFAULT VALUE DESCRIPTION` line per setting |
+| `get NAME` | `value V` |
+| `set NAME VALUE` | applies at once |
+| `save` | writes `~/.config/tiecomp/tiecomp.conf` (override: `TIECOMP_CONFIG`) |
+| `reload` | rereads it; settings not in it go back to their defaults |
+
+A new setting is one entry in `src/tcconf.pas`; the panel builds its slider from `list`.
+Only `float` exists so far.
+
+## Focus opacity
+
+`active_opacity` and `inactive_opacity`, both default 1. Which windows fade follows picom 13 with
+no wintypes options (checked against it on Xvfb): the first known type in the list decides.
+Normal, utility and untyped windows fade, including override-redirect ones such as tiewm's menus;
+an untyped managed transient counts as a dialog. Docks, desktop, menus, dialogs, tooltips,
+notifications and splash stay opaque. A see-through fullscreen window is not unredirected.
 
 ## Phases
 
@@ -113,6 +131,16 @@ LXQt apps in Xephyr :3).
   screen resize, wallpaper changes from a real setter, DPMS or suspend with the watchdog.
 - Not done: `_NET_WM_WINDOW_OPACITY`; bypass only when one window covers all monitors together.
 - No buffer-age or partial repaint: every change redraws the whole screen.
+
+## Phase 2 results (2026-11-27)
+
+- `tests/run.sh` now has 84 checks, including the protocol, bad input, save/reload, opacity pixels
+  and the real panel slider driven by keyboard.
+- Nested tiewm session (by hand): dragging a slider applies live; opacity follows focus.
+- `panel/` is the Lazarus (qt5) panel, built to `out/tcpanel` by `build.sh`.
+- Not done: no menu entry or autostart for either program; `_NET_WM_WINDOW_OPACITY` still ignored.
+- Test sessions that start a D-Bus session must use a private `XDG_RUNTIME_DIR`, or their portals
+  share the live session's.
 
 ## Safety and testing
 

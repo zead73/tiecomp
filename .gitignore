@@ -1,2 +1,4 @@
 spike/out/
 out/
+panel/lib/
+panel/*.lps

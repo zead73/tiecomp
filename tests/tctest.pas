@@ -8,8 +8,14 @@ program tctest;
   --alpha NN  32-bit visual, hex alpha, colour premultiplied
   --shape N   cut an N x N square out of the top left corner
   --border N  N pixel white X border (outside W x H)
+  --managed   set WM_STATE, as a window manager would on a client
+  --types A,B set _NET_WM_WINDOW_TYPE to these full atom names, in order
+  --transient set WM_TRANSIENT_FOR to the root
+  --type T    set _NET_WM_WINDOW_TYPE (dock, desktop, menu, tooltip, ...)
   commands: move X Y | resize W H | raise | lower | map | unmap |
             color RRGGBB | click X Y (XTest, screen position) |
+            activate (names this window in _NET_ACTIVE_WINDOW) | deactivate |
+            key KEYSYM (XTest) |
             wallpaper RRGGBB (sets the root pixmap and _XROOTPMAP_ID) | quit }
 
 {$mode objfpc}{$H+}
@@ -20,6 +26,8 @@ uses
 function XShapeCombineRectangles(dpy: PDisplay; w: TWindow; kind, xo, yo: cint; r: PXRectangle;
   n, op, ordering: cint): cint; cdecl; external 'Xext';
 function XTestFakeMotionEvent(dpy: PDisplay; screen, x, y: cint; delay: culong): cint; cdecl; external 'Xtst';
+function XTestFakeKeyEvent(dpy: PDisplay; keycode: cuint; press: TBool; delay: culong): cint; cdecl;
+  external 'Xtst';
 function XTestFakeButtonEvent(dpy: PDisplay; button: cuint; press: TBool; delay: culong): cint; cdecl;
   external 'Xtst';
 
@@ -64,6 +72,16 @@ begin
   XChangeProperty(Dpy, Root, Prop, XA_PIXMAP, 32, PropModeReplace, @Pix, 1);
 end;
 
+procedure SetActive(Active: Boolean);
+var
+  Prop: TAtom;
+begin
+  Prop := XInternAtom(Dpy, '_NET_ACTIVE_WINDOW', False);
+  if Active then
+    XChangeProperty(Dpy, DefaultRootWindow(Dpy), Prop, XA_WINDOW, 32, PropModeReplace, @Win, 1)
+  else XDeleteProperty(Dpy, DefaultRootWindow(Dpy), Prop);
+end;
+
 procedure Command(const Line: string);
 var
   P: TStringList;
@@ -92,7 +110,14 @@ begin
           XTestFakeButtonEvent(Dpy, 1, 1, 0);
           XTestFakeButtonEvent(Dpy, 1, 0, 0);
         end;
+      'activate': SetActive(True);
+      'deactivate': SetActive(False);
       'wallpaper': Wallpaper(StrToInt('$' + P[1]));
+      'key':
+        begin
+          XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 1, 0);
+          XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 0, 0);
+        end;
       'quit': Halt(0);
     end;
   P.Free;
@@ -102,6 +127,14 @@ end;
 var
   X0, Y0, W, H, I, Cut: Integer;
   Border: Integer = 0;
+  Managed: Boolean = False;
+  WinType: string = '';
+  Types: string = '';
+  Transient: Boolean = False;
+  List: TStringList;
+  Atoms: array[0..7] of TAtom;
+  TypeAtom: TAtom;
+  State: array[0..1] of culong = (1, 0);
   Override: Boolean = False;
   Vi: TXVisualInfo;
   Swa: TXSetWindowAttributes;
@@ -125,6 +158,10 @@ begin
       '--alpha': begin Alpha := StrToInt('$' + ParamStr(I + 1)); Inc(I); end;
       '--shape': begin Cut := StrToInt(ParamStr(I + 1)); Inc(I); end;
       '--override': Override := True;
+      '--managed': Managed := True;
+      '--transient': Transient := True;
+      '--types': begin Types := ParamStr(I + 1); Inc(I); end;
+      '--type': begin WinType := UpperCase(ParamStr(I + 1)); Inc(I); end;
       '--border': begin Border := StrToInt(ParamStr(I + 1)); Inc(I); end;
     end;
     Inc(I);
@@ -160,6 +197,27 @@ begin
     XSetWindowBorder(Dpy, Win, $FFFFFF);
     XSetWindowBorderWidth(Dpy, Win, Border);
   end;
+  if Managed then
+  begin
+    TypeAtom := XInternAtom(Dpy, 'WM_STATE', False);
+    XChangeProperty(Dpy, Win, TypeAtom, TypeAtom, 32, PropModeReplace, @State, 2);
+  end;
+  if WinType <> '' then
+  begin
+    TypeAtom := XInternAtom(Dpy, PChar('_NET_WM_WINDOW_TYPE_' + WinType), False);
+    XChangeProperty(Dpy, Win, XInternAtom(Dpy, '_NET_WM_WINDOW_TYPE', False), XA_ATOM, 32,
+      PropModeReplace, @TypeAtom, 1);
+  end;
+  if Types <> '' then
+  begin
+    List := TStringList.Create;
+    List.CommaText := Types;
+    for I := 0 to List.Count - 1 do Atoms[I] := XInternAtom(Dpy, PChar(List[I]), False);
+    XChangeProperty(Dpy, Win, XInternAtom(Dpy, '_NET_WM_WINDOW_TYPE', False), XA_ATOM, 32,
+      PropModeReplace, @Atoms[0], List.Count);
+    List.Free;
+  end;
+  if Transient then XSetTransientForHint(Dpy, Win, DefaultRootWindow(Dpy));
   GC := XCreateGC(Dpy, Win, 0, nil);
   XMapWindow(Dpy, Win);
   XFlush(Dpy);

@@ -1,15 +1,20 @@
 program tiecomp;
 
-{ tiecomp: an X11 compositor. Phase 1: draws the screen as the X server
-  would, with ARGB and shaped windows, vsync and fullscreen bypass. }
+{ tiecomp: an X11 compositor. Draws the screen with ARGB and shaped windows,
+  vsync, fullscreen bypass and focus opacity, adjusted live over a socket.
+
+    tiecomp                    run as the compositor
+    tiecomp --msg COMMAND...   send one command to the running one
+    tiecomp --version }
 
 {$mode objfpc}{$H+}
 
 uses
-  ctypes, SysUtils, Math, BaseUnix, x, xlib, tcxext, tcwins, tcrender, tclog;
+  ctypes, SysUtils, Math, BaseUnix, x, xlib, tcxext, tcwins, tcrender, tclog,
+  tcconf, tcsock;
 
 const
-  Version = '0.1.0';
+  Version = '0.2.0';
   BypassDelay = 300;       { ms a window must stay fullscreen before unredirecting }
   WatchdogSeconds = 5;     { SIGALRM kills a hung compositor, freeing the screen }
 
@@ -26,6 +31,12 @@ type
     Dirty: Boolean;
     Redirected: Boolean;
     FullSince: QWord;      { 0 = nothing fullscreen on top }
+    Server: TServer;
+    ActiveAtom, ClientsAtom: TAtom;
+    ActiveTop: TWindow;    { root child holding the focused window }
+    FocusStale: Boolean;
+    function OnCommand(const Line: string): string;
+    procedure UpdateOpacity;
     procedure Start;
     procedure Forget(W: TWin);
     procedure Handle(var Ev: TXEvent);
@@ -57,6 +68,49 @@ end;
 procedure TApp.Forget(W: TWin);
 begin
   Render.Forget(W);
+end;
+
+function TApp.OnCommand(const Line: string): string;
+var
+  Changed: Boolean;
+begin
+  Result := Command(Line, Changed);
+  if Changed then Dirty := True;
+end;
+
+{ Resolves each visible window's opacity, which painting and the fullscreen
+  test both go by. }
+procedure TApp.UpdateOpacity;
+var
+  I, Format: cint;
+  W: TWin;
+  AType: TAtom;
+  N, After: culong;
+  Data: PByte;
+  Active: TWindow;
+begin
+  if FocusStale then
+  begin
+    FocusStale := False;
+    Active := None;
+    Data := nil;
+    if (XGetWindowProperty(Dpy, Root, ActiveAtom, 0, 1, False, AnyPropertyType, @AType, @Format, @N, @After,
+        @Data) = Success) and (Data <> nil) then
+    begin
+      if (Format = 32) and (N = 1) then Active := PCULong(Data)^;
+      XFree(Data);
+    end;
+    ActiveTop := Wins.TopLevelOf(Active);
+  end;
+  for I := 0 to Wins.Count - 1 do
+  begin
+    W := Wins.At(I);
+    if W.InputOnly or not W.Mapped then Continue;
+    if W.KindStale then Wins.RefreshKind(W);
+    if not W.Fades then W.Opacity := 1
+    else if W.Id = ActiveTop then W.Opacity := Values[siActiveOpacity]
+    else W.Opacity := Values[siInactiveOpacity];
+  end;
 end;
 
 procedure TApp.Start;
@@ -96,7 +150,14 @@ begin
   Wins := TWinList.Create(Dpy, Root, @Forget);
   XSelectInput(Dpy, Root, SubstructureNotifyMask or StructureNotifyMask or PropertyChangeMask);
   Wins.Scan;
+  ActiveAtom := XInternAtom(Dpy, '_NET_ACTIVE_WINDOW', False);
+  ClientsAtom := XInternAtom(Dpy, '_NET_CLIENT_LIST', False);
+  FocusStale := True;
   Dirty := True;
+  LoadConfig;
+  { only now that this display is ours may a leftover socket be replaced }
+  Server := TServer.Create(SocketPath, @OnCommand);
+  if not Server.Listening then Log('no control socket (is XDG_RUNTIME_DIR set?)');
   Log(Format('%s running on %dx%d', [Version, Width, Height]));
 end;
 
@@ -137,7 +198,10 @@ begin
       if Ev.xreparent.parent = Root then Wins.Add(Ev.xreparent.window)
       else Wins.Remove(Ev.xreparent.window, False);
     MapNotify:
-      Wins.MapWin(Ev.xmap.window);
+      begin
+        Wins.MapWin(Ev.xmap.window);
+        FocusStale := True;
+      end;
     UnmapNotify:
       Wins.UnmapWin(Ev.xunmap.window);
     ConfigureNotify:
@@ -155,8 +219,17 @@ begin
     CirculateNotify:
       Wins.Circulate(Ev.xcirculate.window, Ev.xcirculate.place = PlaceOnTop);
     PropertyNotify:
-      if (Ev.xproperty.window = Root) and Render.IsWallpaperProperty(Ev.xproperty.atom) then Render.LoadWallpaper
-      else Exit;
+      begin
+        if Ev.xproperty.window <> Root then Exit;
+        if (Ev.xproperty.atom = ActiveAtom) or (Ev.xproperty.atom = ClientsAtom) then
+        begin
+          { the window manager may have just finished setting a client up }
+          FocusStale := True;
+          Wins.KindsStale;
+        end
+        else if Render.IsWallpaperProperty(Ev.xproperty.atom) then Render.LoadWallpaper
+        else Exit;
+      end;
     SelectionClear:
       begin
         Log('lost the compositor selection');
@@ -181,7 +254,7 @@ begin
     if W.InputOnly or not W.Mapped then Continue;
     if (W.X >= Width) or (W.Y >= Height) or (W.X + W.OuterW <= 0) or (W.Y + W.OuterH <= 0) then Continue;
     if W.ShapeStale then Wins.RefreshShape(W);
-    Exit((W.Depth <> 32) and not W.Shaped and (W.X <= 0) and (W.Y <= 0)
+    Exit((W.Depth <> 32) and (W.Opacity >= 1) and not W.Shaped and (W.X <= 0) and (W.Y <= 0)
       and (W.X + W.OuterW >= Width) and (W.Y + W.OuterH >= Height));
   end;
   Result := False;
@@ -224,7 +297,7 @@ procedure TApp.Run;
 var
   Ev: TXEvent;
   Fds: TFDSet;
-  Fd: cint;
+  Fd, MaxFd: cint;
   Wait: Integer;
 begin
   Fd := ConnectionNumber(Dpy);
@@ -237,6 +310,8 @@ begin
       Handle(Ev);
     end;
     if Quit then Break;
+    Server.Service;
+    UpdateOpacity;
     UpdateBypass;
     if Dirty and Redirected then
     begin
@@ -248,7 +323,9 @@ begin
     if Redirected and (FullSince <> 0) then Wait := 50 else Wait := 1000;
     fpFD_ZERO(Fds);
     fpFD_SET(Fd, Fds);
-    FpSelect(Fd + 1, @Fds, nil, nil, Wait);
+    MaxFd := Fd;
+    Server.AddFds(Fds, MaxFd);
+    FpSelect(MaxFd + 1, @Fds, nil, nil, Wait);
   end;
   FpAlarm(0);
 end;
@@ -257,20 +334,34 @@ procedure TApp.Stop;
 var
   I: Integer;
 begin
+  Server.Free;
   for I := 0 to Wins.Count - 1 do Render.Forget(Wins.At(I));
   Render.Free;
   XCloseDisplay(Dpy);    { releases the redirection and the selection }
 end;
 
+function SendMessage: Integer;
+var
+  I: Integer;
+  Line, Reply: string;
+begin
+  Line := '';
+  for I := 2 to ParamCount do Line := Line + ParamStr(I) + ' ';
+  if not Request(SocketPath, Trim(Line), Reply) then Die('no tiecomp is answering on ' + SocketPath);
+  Write(Reply);
+  if Pos('err ', Reply) = 1 then Result := 1 else Result := 0;
+end;
+
 var
   App: TApp;
 begin
+  if (ParamCount >= 2) and (ParamStr(1) = '--msg') then Halt(SendMessage);
   if (ParamCount = 1) and (ParamStr(1) = '--version') then
   begin
     WriteLn('tiecomp ', Version);
     Halt(0);
   end;
-  if ParamCount > 0 then Die('usage: tiecomp [--version]');
+  if ParamCount > 0 then Die('usage: tiecomp [--version | --msg COMMAND...]');
   { Mesa raises FPU exceptions that FPC leaves enabled }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   FpSignal(SIGINT, @OnSignal);
