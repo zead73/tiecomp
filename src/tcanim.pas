@@ -102,6 +102,9 @@ end;
 function AnimProgress(const A: TAnim; Now: QWord): Double;
 begin
   if A.Length <= 0 then Exit(1);
+  { the caller's clock may have been read just before the animation started,
+    and these are unsigned: without this it would count as long finished }
+  if Now <= A.Start then Exit(0);
   Result := (Now - A.Start) / A.Length;
   if Result > 1 then Result := 1;
 end;

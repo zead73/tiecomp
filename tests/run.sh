@@ -220,6 +220,20 @@ is 370 480 FF0000 "untyped transient is a dialog: opaque"
 is 440 480 800000 "override-redirect transient: faded"
 for w in k_normal k_dock trans or_trans; do tell $w quit; done
 
+# a window's own _NET_WM_WINDOW_OPACITY, as tray icon holders use it
+client holder 650 300 60 60 FF0000 --override --opacity 0
+is 680 330 000000 "a window that is fully transparent is not seen"
+tell holder opacity 50
+is 680 330 800000 "a change of its opacity is followed"
+tell a activate
+reply "own opacity beats the focus setting" ok set inactive_opacity 0.2
+is 680 330 800000 "own opacity beats the focus setting, on screen"
+tell holder opacity -1
+is 680 330 330000 "without the property the focus setting applies again"
+tell holder quit
+reply "restore for the panel" ok set inactive_opacity 1
+tell a deactivate
+
 # the panel: moving a real slider must change the screen
 reply "reset" ok set inactive_opacity 1
 # a private runtime folder keeps its D-Bus services away from the live session's

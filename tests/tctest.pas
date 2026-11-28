@@ -8,6 +8,7 @@ program tctest;
   --alpha NN  32-bit visual, hex alpha, colour premultiplied
   --shape N   cut an N x N square out of the top left corner
   --border N  N pixel white X border (outside W x H)
+  --opacity P set _NET_WM_WINDOW_OPACITY to P percent before mapping
   --managed   set WM_STATE, as a window manager would on a client
   --types A,B set _NET_WM_WINDOW_TYPE to these full atom names, in order
   --transient set WM_TRANSIENT_FOR to the root
@@ -17,6 +18,7 @@ program tctest;
             activate (names this window in _NET_ACTIVE_WINDOW) | deactivate |
             key KEYSYM (XTest) |
             hint 1|0 GX GY (send tiewm's move hint for this window) |
+            opacity PERCENT (-1 removes it) |
             iconify | desktop N | present (the last three ask the window manager;
             present is a _NET_ACTIVE_WINDOW request) |
             wallpaper RRGGBB (sets the root pixmap and _XROOTPMAP_ID) | quit }
@@ -118,6 +120,21 @@ begin
   XSendEvent(Dpy, Owner, False, 0, @E);
 end;
 
+{ -1 removes the property }
+procedure Opacity(Percent: Integer);
+var
+  Prop: TAtom;
+  Value: culong;
+begin
+  Prop := XInternAtom(Dpy, '_NET_WM_WINDOW_OPACITY', False);
+  if Percent < 0 then XDeleteProperty(Dpy, Win, Prop)
+  else
+  begin
+    Value := culong(Percent) * $FFFFFFFF div 100;
+    XChangeProperty(Dpy, Win, Prop, XA_CARDINAL, 32, PropModeReplace, @Value, 1);
+  end;
+end;
+
 procedure Command(const Line: string);
 var
   P: TStringList;
@@ -155,6 +172,7 @@ begin
           XTestFakeKeyEvent(Dpy, XKeysymToKeycode(Dpy, XStringToKeysym(PChar(P[1]))), 0, 0);
         end;
       'hint': Hint(N(1), N(2), N(3));
+      'opacity': Opacity(N(1));
       'iconify': XIconifyWindow(Dpy, Win, DefaultScreen(Dpy));
       'desktop': Ask('_NET_CURRENT_DESKTOP', DefaultRootWindow(Dpy), N(1), 0);
       'present': Ask('_NET_ACTIVE_WINDOW', Win, 2, 0);
@@ -168,6 +186,7 @@ var
   X0, Y0, W, H, I, Cut: Integer;
   Border: Integer = 0;
   Managed: Boolean = False;
+  Percent: Integer = -1;
   WinType: string = '';
   Types: string = '';
   Transient: Boolean = False;
@@ -198,6 +217,7 @@ begin
       '--alpha': begin Alpha := StrToInt('$' + ParamStr(I + 1)); Inc(I); end;
       '--shape': begin Cut := StrToInt(ParamStr(I + 1)); Inc(I); end;
       '--override': Override := True;
+      '--opacity': begin Percent := StrToInt(ParamStr(I + 1)); Inc(I); end;
       '--managed': Managed := True;
       '--transient': Transient := True;
       '--types': begin Types := ParamStr(I + 1); Inc(I); end;
@@ -258,6 +278,7 @@ begin
     List.Free;
   end;
   if Transient then XSetTransientForHint(Dpy, Win, DefaultRootWindow(Dpy));
+  if Percent >= 0 then Opacity(Percent);
   GC := XCreateGC(Dpy, Win, 0, nil);
   XMapWindow(Dpy, Win);
   XFlush(Dpy);

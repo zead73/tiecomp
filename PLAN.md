@@ -152,7 +152,7 @@ LXQt apps in Xephyr :3).
   158 MB RSS and 0.5 % average CPU.
 - Not measured: tearing/vsync and frame cost under load. Not tested: several monitors,
   screen resize, wallpaper changes from a real setter, DPMS or suspend with the watchdog.
-- Not done: `_NET_WM_WINDOW_OPACITY`; bypass only when one window covers all monitors together.
+- Not done: bypass only when one window covers all monitors together.
 - No buffer-age or partial repaint: every change redraws the whole screen.
 
 ## Phase 2 results (2026-11-27)
@@ -161,7 +161,7 @@ LXQt apps in Xephyr :3).
   and the real panel slider driven by keyboard.
 - Nested tiewm session (by hand): dragging a slider applies live; opacity follows focus.
 - `panel/` is the Lazarus (qt5) panel, built to `out/tcpanel` by `build.sh`.
-- Not done: no menu entry or autostart for either program; `_NET_WM_WINDOW_OPACITY` still ignored.
+- Not done: no menu entry or autostart for either program; 
 - Test sessions that start a D-Bus session must use a private `XDG_RUNTIME_DIR`, or their portals
   share the live session's.
 
@@ -191,6 +191,26 @@ session, so closing the terminal cannot stop it; `tests/trialtest.sh` checks tha
   branch tiewm, and tiewm 0.5.1 behaving as before.
 - The feel (stiffness, friction) has not been judged by hand, and nothing here has run on the GPU.
 - To get it on the real desktop: tiewm must be committed, packaged and reinstalled.
+
+## Installed on the desktop (2026-11-27)
+
+- `~/.local/bin/{tiecomp,tcpanel,tiecomp-session}` (copies; source of the wrapper:
+  `tools-session/tiecomp-session`). Menu entry `~/.local/share/applications/tcpanel.desktop`.
+- Autostart: `~/.config/autostart/tiecomp.desktop` added; `picom.desktop` has `Hidden=true` (keep the
+  file, it also hides `/etc/xdg/autostart/picom.desktop`). Backup: `picom.desktop.bak-20261127`.
+- Log: `~/.local/state/tiecomp/tiecomp.log` (debug on for this test period).
+- First real-desktop use found 2 of 16 animations skipped: an animation started after the frame's
+  clock was read, and the unsigned subtraction wrapped. Fixed in `AnimProgress`, checked in
+  `tests/anim.sh`.
+- tiewm: the package from branch `compositor-hints` is in `../tiewm/dist`, the released one beside it
+  as `*.released`. The user installs with `pacman -U` and logs in again.
+- Revert: Session Settings, Autostart: check picom, uncheck tiecomp.
+- Updating while tiecomp is the session's: build, copy into `~/.local/bin`, restart it by PID (never
+  by name in scripts). `trial.sh` no longer applies, as it expects picom.
+
+`_NET_WM_WINDOW_OPACITY` is honoured on root children (as picom by default; not on clients inside
+frames) and replaces the focus settings. Without it, lxqt-panel's 128x128 holder for the
+nm-applet tray icon, which sets 0, showed as a square at the top left.
 
 ## Safety and testing
 

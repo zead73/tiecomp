@@ -6,7 +6,9 @@
 #
 # The swap runs in its own session: closing the terminal or pressing Ctrl+C
 # only stops the progress display. The trial still ends on time and picom
-# still comes back. To end it early: pkill -x tiecomp
+# still comes back. To end it early, kill the tiecomp it started by PID (not by
+# name: the session may be running its own). It needs picom to be the running
+# compositor, so it refuses once tiecomp is the session's.
 cd "$(dirname "$0")/.." || exit 1
 export DISPLAY="${TRIAL_DISPLAY:-:0}"
 O="${TRIAL_OUT:-out/trial}"; SECS=${TRIAL_SECS:-30}

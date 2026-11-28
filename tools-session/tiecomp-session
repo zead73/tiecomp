@@ -1,0 +1,11 @@
+#!/bin/sh
+# Starts tiecomp for the desktop session (LXQt autostart) and records how it
+# ended: 142 = watchdog, 137 = killed, 1 = refused to start, 0 = asked to stop.
+env | grep -q '^XRDP_SESSION=' && exit 0
+log="$HOME/.local/state/tiecomp/tiecomp.log"
+mkdir -p "$(dirname "$log")"
+# keep one earlier log; debug output is on while tiecomp is being tried out
+[ -f "$log" ] && mv -f "$log" "$log.old"
+echo "started $(date)" >"$log"
+TIECOMP_DEBUG=1 "$HOME/.local/bin/tiecomp" >>"$log" 2>&1
+echo "exited $? $(date)" >>"$log"

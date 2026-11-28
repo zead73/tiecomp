@@ -33,6 +33,7 @@ type
     { what the window is, read from the client inside it }
     KindStale: Boolean;
     Fades: Boolean;       { subject to the focus opacity settings }
+    OwnOpacity: Double;   { _NET_WM_WINDOW_OPACITY, or -1 if the window has none }
     Opacity: Single;      { set before painting: focus opacity, faded, times animation }
     Client: TWindow;      { the window carrying WM_STATE, or this one }
     { a copy of the contents, which outlives what the server does on unmap }
@@ -183,6 +184,8 @@ begin
   W.Opacity := 1;
   W.Cur := Rest;
   W.Client := Id;
+  W.OwnOpacity := -1;
+  XSelectInput(FDpy, Id, PropertyChangeMask);    { to follow its opacity }
   if not W.InputOnly then
   begin
     W.Damage := XDamageCreate(FDpy, Id, XDamageReportNonEmpty);
@@ -446,8 +449,14 @@ var
 
 var
   Kind: string;
+  Value: culong;
 begin
   W.KindStale := False;
+  { as picom does by default: read from the root child, not from a client
+    inside a frame }
+  if FirstValue(W.Id, XInternAtom(FDpy, '_NET_WM_WINDOW_OPACITY', False), Value) then
+    W.OwnOpacity := (Value and $FFFFFFFF) / $FFFFFFFF
+  else W.OwnOpacity := -1;
   StateAtom := XInternAtom(FDpy, 'WM_STATE', False);
   TypeAtom := XInternAtom(FDpy, '_NET_WM_WINDOW_TYPE', False);
   Client := Search(W.Id, 3);

@@ -35,7 +35,7 @@ type
     Redirected: Boolean;
     FullSince: QWord;      { 0 = nothing fullscreen on top }
     Server: TServer;
-    ActiveAtom, ClientsAtom, MoveAtom: TAtom;
+    ActiveAtom, ClientsAtom, MoveAtom, OpacityAtom: TAtom;
     ActiveTop: TWindow;    { root child holding the focused window }
     FocusStale: Boolean;
     Animating: Boolean;    { something is moving: keep painting }
@@ -330,7 +330,10 @@ begin
     W := Wins.At(I);
     if W.InputOnly or not W.Mapped then Continue;
     if W.KindStale then Wins.RefreshKind(W);
-    if not W.Fades then Wanted := 1
+    { a window's own opacity replaces the focus settings: tray icon holders
+      and the like make themselves invisible this way }
+    if W.OwnOpacity >= 0 then Wanted := W.OwnOpacity
+    else if not W.Fades then Wanted := 1
     else if W.Id = ActiveTop then Wanted := Values[siActiveOpacity]
     else Wanted := Values[siInactiveOpacity];
     if not W.Seen then
@@ -388,6 +391,7 @@ begin
   { a second selection of our own: tiewm sends move hints to its owner }
   XSetSelectionOwner(Dpy, XInternAtom(Dpy, PChar('_TIECOMP_S' + IntToStr(Scr)), False), Owner, CurrentTime);
   MoveAtom := XInternAtom(Dpy, '_TIECOMP_MOVE', False);
+  OpacityAtom := XInternAtom(Dpy, '_NET_WM_WINDOW_OPACITY', False);
 
   XCompositeRedirectSubwindows(Dpy, Root, CompositeRedirectManual);
   Redirected := True;
@@ -470,7 +474,14 @@ begin
       Wins.Circulate(Ev.xcirculate.window, Ev.xcirculate.place = PlaceOnTop);
     PropertyNotify:
       begin
-        if Ev.xproperty.window <> Root then Exit;
+        if Ev.xproperty.window <> Root then
+        begin
+          if Ev.xproperty.atom <> OpacityAtom then Exit;
+          W := Wins.Find(Ev.xproperty.window);
+          if W = nil then Exit;
+          W.KindStale := True;
+        end
+        else
         if (Ev.xproperty.atom = ActiveAtom) or (Ev.xproperty.atom = ClientsAtom) then
         begin
           { the window manager may have just finished setting a client up }

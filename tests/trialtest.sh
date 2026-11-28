@@ -18,7 +18,9 @@ export TIECOMP_SOCKET=$O/ctl.sock TIECOMP_CONFIG=$O/tiecomp.conf
 # run it as a terminal would, then hang up the whole terminal session
 TRIAL_DISPLAY=$D TRIAL_OUT=$O TRIAL_SECS=8 setsid bash tests/trial.sh >$O/terminal.log 2>&1 & term=$!
 sleep 3
-[ -z "$(mine)" ] && pgrep -x tiecomp >/dev/null && ok "picom swapped for tiecomp" || bad "swap"
+# a tiecomp on this display: the session may have one of its own on another
+tc() { for p in $(pgrep -x tiecomp); do tr '\0' '\n' </proc/$p/environ | grep -qx "DISPLAY=$D" && echo $p; done; }
+[ -z "$(mine)" ] && [ -n "$(tc)" ] && ok "picom swapped for tiecomp" || bad "swap"
 kill -HUP -- -$term; sleep 1
 kill -0 $term 2>/dev/null && bad "terminal session still alive" || ok "terminal closed mid-trial"
 sleep 9

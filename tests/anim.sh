@@ -61,6 +61,8 @@ for i,(a,d) in enumerate(rows):
     assert abs(float(a)-curve(.24,.64,.79,.98,i/20))<1e-4
     assert abs(float(d)-curve(.21,.02,.76,.36,i/20))<1e-4
 PY
+got=$(out/tcanimtest clock)
+[ "$got" = "0.00 0.00 0.50 1.00" ] && ok "a clock read before the start does not end the animation" || bad "progress: $got"
 # curve values at one half: appear/slide-in, disappear/slide-out
 read EA ED <<<"$(sed -n 11p $O/curves.txt)"
 calc() { python3 -c "print(round($1))"; }
