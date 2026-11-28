@@ -1,0 +1,196 @@
+program tctest;
+
+{ Scriptable test window. Prints its id, then obeys one command per line on
+  stdin and logs button presses as "click X Y".
+
+    tctest X Y W H RRGGBB [--alpha NN] [--override] [--shape N]
+
+  --alpha NN  32-bit visual, hex alpha, colour premultiplied
+  --shape N   cut an N x N square out of the top left corner
+  --border N  N pixel white X border (outside W x H)
+  commands: move X Y | resize W H | raise | lower | map | unmap |
+            color RRGGBB | click X Y (XTest, screen position) |
+            wallpaper RRGGBB (sets the root pixmap and _XROOTPMAP_ID) | quit }
+
+{$mode objfpc}{$H+}
+
+uses
+  ctypes, SysUtils, Classes, BaseUnix, x, xlib, xutil, xatom;
+
+function XShapeCombineRectangles(dpy: PDisplay; w: TWindow; kind, xo, yo: cint; r: PXRectangle;
+  n, op, ordering: cint): cint; cdecl; external 'Xext';
+function XTestFakeMotionEvent(dpy: PDisplay; screen, x, y: cint; delay: culong): cint; cdecl; external 'Xtst';
+function XTestFakeButtonEvent(dpy: PDisplay; button: cuint; press: TBool; delay: culong): cint; cdecl;
+  external 'Xtst';
+
+var
+  Dpy: PDisplay;
+  Win: TWindow;
+  GC: TGC;
+  Alpha: Integer = -1;
+  Colour: culong;
+
+function Pixel(RGB: culong): culong;
+var
+  R, G, B: culong;
+begin
+  if Alpha < 0 then Exit(RGB);
+  R := ((RGB shr 16) and $FF) * culong(Alpha) div 255;
+  G := ((RGB shr 8) and $FF) * culong(Alpha) div 255;
+  B := (RGB and $FF) * culong(Alpha) div 255;
+  Result := (culong(Alpha) shl 24) or (R shl 16) or (G shl 8) or B;
+end;
+
+procedure Paint;
+begin
+  XSetForeground(Dpy, GC, Pixel(Colour));
+  XFillRectangle(Dpy, Win, GC, 0, 0, 4000, 4000);
+end;
+
+procedure Wallpaper(RGB: culong);
+var
+  Root: TWindow;
+  Pix: TPixmap;
+  G: TGC;
+  Prop: TAtom;
+begin
+  Root := DefaultRootWindow(Dpy);
+  Pix := XCreatePixmap(Dpy, Root, 64, 64, DefaultDepth(Dpy, DefaultScreen(Dpy)));
+  G := XCreateGC(Dpy, Pix, 0, nil);
+  XSetForeground(Dpy, G, RGB);
+  XFillRectangle(Dpy, Pix, G, 0, 0, 64, 64);
+  XFreeGC(Dpy, G);
+  Prop := XInternAtom(Dpy, '_XROOTPMAP_ID', False);
+  XChangeProperty(Dpy, Root, Prop, XA_PIXMAP, 32, PropModeReplace, @Pix, 1);
+end;
+
+procedure Command(const Line: string);
+var
+  P: TStringList;
+
+  function N(I: Integer): Integer;
+  begin
+    Result := StrToInt(P[I]);
+  end;
+
+begin
+  P := TStringList.Create;
+  P.Delimiter := ' ';
+  P.DelimitedText := Line;
+  if P.Count > 0 then
+    case P[0] of
+      'move': XMoveWindow(Dpy, Win, N(1), N(2));
+      'resize': XResizeWindow(Dpy, Win, N(1), N(2));
+      'raise': XRaiseWindow(Dpy, Win);
+      'lower': XLowerWindow(Dpy, Win);
+      'map': XMapWindow(Dpy, Win);
+      'unmap': XUnmapWindow(Dpy, Win);
+      'color': begin Colour := StrToInt('$' + P[1]); Paint; end;
+      'click':
+        begin
+          XTestFakeMotionEvent(Dpy, -1, N(1), N(2), 0);
+          XTestFakeButtonEvent(Dpy, 1, 1, 0);
+          XTestFakeButtonEvent(Dpy, 1, 0, 0);
+        end;
+      'wallpaper': Wallpaper(StrToInt('$' + P[1]));
+      'quit': Halt(0);
+    end;
+  P.Free;
+  XFlush(Dpy);
+end;
+
+var
+  X0, Y0, W, H, I, Cut: Integer;
+  Border: Integer = 0;
+  Override: Boolean = False;
+  Vi: TXVisualInfo;
+  Swa: TXSetWindowAttributes;
+  Mask: culong;
+  Rects: array[0..1] of TXRectangle;
+  Hints: TXSizeHints;
+  Ev: TXEvent;
+  Fds: TFDSet;
+  Buf: array[0..511] of Char;
+  Pending: string = '';
+  Got, At: Integer;
+begin
+  X0 := StrToInt(ParamStr(1)); Y0 := StrToInt(ParamStr(2));
+  W := StrToInt(ParamStr(3)); H := StrToInt(ParamStr(4));
+  Colour := StrToInt('$' + ParamStr(5));
+  Cut := 0;
+  I := 6;
+  while I <= ParamCount do
+  begin
+    case ParamStr(I) of
+      '--alpha': begin Alpha := StrToInt('$' + ParamStr(I + 1)); Inc(I); end;
+      '--shape': begin Cut := StrToInt(ParamStr(I + 1)); Inc(I); end;
+      '--override': Override := True;
+      '--border': begin Border := StrToInt(ParamStr(I + 1)); Inc(I); end;
+    end;
+    Inc(I);
+  end;
+  Dpy := XOpenDisplay(nil);
+  if Dpy = nil then Halt(1);
+  FillChar(Swa, SizeOf(Swa), 0);
+  Swa.override_redirect := Ord(Override);
+  Swa.event_mask := ExposureMask or ButtonPressMask;
+  Mask := CWOverrideRedirect or CWEventMask or CWBackPixel or CWBorderPixel;
+  if Alpha >= 0 then
+  begin
+    if XMatchVisualInfo(Dpy, DefaultScreen(Dpy), 32, TrueColor, @Vi) = 0 then Halt(1);
+    Swa.colormap := XCreateColormap(Dpy, DefaultRootWindow(Dpy), Vi.visual, AllocNone);
+    Win := XCreateWindow(Dpy, DefaultRootWindow(Dpy), X0, Y0, W, H, 0, 32, InputOutput, Vi.visual,
+      Mask or CWColormap, @Swa);
+  end
+  else
+    Win := XCreateWindow(Dpy, DefaultRootWindow(Dpy), X0, Y0, W, H, 0, CopyFromParent, InputOutput, nil,
+      Mask, @Swa);
+  FillChar(Hints, SizeOf(Hints), 0);
+  Hints.flags := USPosition or USSize;
+  XSetWMNormalHints(Dpy, Win, @Hints);
+  XStoreName(Dpy, Win, 'tctest');
+  if Cut > 0 then
+  begin
+    Rects[0].x := Cut; Rects[0].y := 0; Rects[0].width := W - Cut; Rects[0].height := Cut;
+    Rects[1].x := 0; Rects[1].y := Cut; Rects[1].width := W; Rects[1].height := H - Cut;
+    XShapeCombineRectangles(Dpy, Win, 0, 0, 0, @Rects[0], 2, 0, 0);
+  end;
+  if Border > 0 then
+  begin
+    XSetWindowBorder(Dpy, Win, $FFFFFF);
+    XSetWindowBorderWidth(Dpy, Win, Border);
+  end;
+  GC := XCreateGC(Dpy, Win, 0, nil);
+  XMapWindow(Dpy, Win);
+  XFlush(Dpy);
+  WriteLn('0x', HexStr(Win, 8));
+  Flush(Output);
+  while True do
+  begin
+    while XPending(Dpy) > 0 do
+    begin
+      XNextEvent(Dpy, @Ev);
+      if Ev._type = Expose then Paint
+      else if Ev._type = ButtonPress then
+      begin
+        WriteLn('click ', Ev.xbutton.x_root, ' ', Ev.xbutton.y_root);
+        Flush(Output);
+      end;
+    end;
+    XFlush(Dpy);
+    fpFD_ZERO(Fds);
+    fpFD_SET(0, Fds);
+    fpFD_SET(ConnectionNumber(Dpy), Fds);
+    if FpSelect(ConnectionNumber(Dpy) + 1, @Fds, nil, nil, 100) <= 0 then Continue;
+    if fpFD_ISSET(0, Fds) = 0 then Continue;
+    Got := FpRead(0, Buf, SizeOf(Buf));
+    if Got <= 0 then Halt(0);
+    for At := 0 to Got - 1 do
+      if Buf[At] = #10 then
+      begin
+        Command(Pending);
+        Pending := '';
+      end
+      else Pending := Pending + Buf[At];
+  end;
+end.
