@@ -3,3 +3,5 @@ out/
 panel/lib/
 panel/*.lps
 dist/
+# website source, published separately
+/site/

@@ -1,7 +1,9 @@
 # tiecomp: plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on the real display (30 s trial). Phases 2 and 3 done and tried on the real display. Phase 4 done and in use. Phases 5 and 6 done in nested and virtual sessions only.
+Status 2026-11-29: all phases (0-6) done, in use on the author's desktop, and released as 0.6.0 with Arch, Debian and RPM
+packages. What is still open is listed under [Open items](#open-items). The phase results below record each phase as it was
+when finished; later events are noted in them.
 
 ## Decided
 
@@ -18,7 +20,7 @@ Status 2026-11-27: phases 0 (`spike/`) and 1 (`src/`) done. Phase 1 also ran on 
 | Program | Job |
 |---|---|
 | `tiecomp` | redirect, render, effects, control socket |
-| `tiecomp-panel` | sliders; talks only to the socket |
+| `tcpanel` | sliders; talks only to the socket |
 | tiewm (changed) | sends hints, keeps off-desktop windows available |
 
 ## Rendering
@@ -27,7 +29,7 @@ Each window is a textured mesh in a 3D scene. Flat compositing is the identity c
 the mesh (spring grid), the cube is a transform per desktop. Textures come from
 `GLX_EXT_texture_from_pixmap` (present on the RX 7600 XT, as are `buffer_age` and `swap_control`).
 
-Hand-written bindings needed: XComposite, XDamage, XPresent if used, texture_from_pixmap.
+Hand-written bindings: XComposite, XDamage, XFixes and texture_from_pixmap (`src/tcxext.pas`). XPresent is not used.
 
 ## tiewm to tiecomp
 
@@ -39,7 +41,8 @@ Client messages to the selection owner:
 | Message | Data | Sent from | State |
 |---|---|---|---|
 | `_TIECOMP_MOVE` | frame, 1 = begin / 0 = end, grab point in the frame | `BeginDrag` (move only), `EndDrag` | done (phase 4) |
-| desktop switch | from, to | `SwitchDesktop`, before it changes anything | phase 5 |
+
+The cube needs no switch message: tiecomp watches `_NET_CURRENT_DESKTOP`. Both hints are in tiewm 0.6.0 and later.
 
 Keyboard moves send nothing. Window positions during a move come from ordinary `ConfigureNotify`.
 
@@ -96,7 +99,7 @@ Triggers, as picom behaves under tiewm (watched in the nested session):
 - On close the server repaints the frame where the client was before tiewm unmaps the frame.
   tiecomp watches the client and stops updating the copy when it leaves. A repaint that lands
   between that event arriving and the copy being taken could still show an empty frame.
-- Phase 5 (cube) will need workspace switches to stop playing hide and show.
+- With the cube on (phase 5), workspace switches turn the cube instead of playing hide and show.
 
 ## Focus opacity
 
@@ -163,7 +166,7 @@ LXQt apps in Xephyr :3).
   and the real panel slider driven by keyboard.
 - Nested tiewm session (by hand): dragging a slider applies live; opacity follows focus.
 - `panel/` is the Lazarus (qt5) panel, built to `out/tcpanel` by `build.sh`.
-- Not done: no menu entry or autostart for either program; 
+- Not done then: a menu entry and autostart. Since added: the packages install the menu entry; autostart is set up by hand.
 - Test sessions that start a D-Bus session must use a private `XDG_RUNTIME_DIR`, or their portals
   share the live session's.
 
@@ -188,11 +191,10 @@ session, so closing the terminal cannot stop it; `tests/trialtest.sh` checks tha
 - Wobbly windows: a 4x4 spring grid per window (`src/tcwobble.pas`), bent in the vertex shader with
   Catmull-Rom curves. Settings `wobble` (amount, 0 = off), `wobble_stiffness`, `wobble_friction`.
   Resize, unmap and shade flatten the window. Keyboard moves and resizing do not wobble.
-- tiewm side: branch `compositor-hints` in `../tiewm`.
+- tiewm side: released in tiewm 0.6.0.
 - `tests/wobble.sh` (22 checks, Xvfb :90): held frames via `freeze` and `step`, a real drag with the
   branch tiewm, and tiewm 0.5.1 behaving as before.
-- The feel (stiffness, friction) has not been judged by hand, and nothing here has run on the GPU.
-- To get it on the real desktop: tiewm must be committed, packaged and reinstalled.
+- In use on the real desktop since 2026-11-27. The default stiffness and friction have not been tuned by hand.
 
 ## Installed on the desktop (2026-11-27)
 
@@ -204,11 +206,12 @@ session, so closing the terminal cannot stop it; `tests/trialtest.sh` checks tha
 - First real-desktop use found 2 of 16 animations skipped: an animation started after the frame's
   clock was read, and the unsigned subtraction wrapped. Fixed in `AnimProgress`, checked in
   `tests/anim.sh`.
-- tiewm: the package from branch `compositor-hints` is in `../tiewm/dist`, the released one beside it
-  as `*.released`. The user installs with `pacman -U` and logs in again.
+- The desktop still runs these `~/.local/bin` copies, not the Arch package.
 - Revert: Session Settings, Autostart: check picom, uncheck tiecomp.
-- Updating while tiecomp is the session's: build, copy into `~/.local/bin`, restart it by PID (never
-  by name in scripts). `trial.sh` no longer applies, as it expects picom.
+- Updating while tiecomp is the session's: `./build.sh && tools-session/deploy.sh`. It restarts the
+  running one by PID (never by name in scripts), carries the slider values over, keeps
+  `tiecomp.prev` and rolls back if the new build does not come up (`tests/deploytest.sh`).
+  `trial.sh` no longer applies, as it expects picom.
 
 `_NET_WM_WINDOW_OPACITY` is honoured on root children (as picom by default; not on clients inside
 frames) and replaces the focus settings. Without it, lxqt-panel's 128x128 holder for the
@@ -229,7 +232,8 @@ never touches it. Shadow colour is always black. A shaped window's shadow follow
 not its shape.
 
 Checks: `tests/look.sh` (12; same scene under picom and tiecomp, at most 29 of 700000 pixels
-differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ without a menu open). Not run on the GPU.
+differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ without a menu open). Deployed on the GPU
+2026-11-28.
 
 ## Phase 5 results (2026-11-27)
 
@@ -244,27 +248,46 @@ differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ withou
 - `tests/cube.sh` (39 checks, Xvfb :93): exact frames at 0, 50 and 100 %, moves between workspaces,
   either start order, `kill -9`, clean exit, and old/new pairings of tiewm and tiecomp. tiewm's `wmtest.sh` section 47; 354/354.
 - One screen only was tried; with several monitors the cube spans them all.
-- Not run on the GPU, and its cost at 2560x1440 is unmeasured.
+- On the real desktop since 2026-11-28 (RX 7600 XT, 2560x1440): works, and turns log about 31 frames in 515 ms, so
+  paced at 60 Hz. GPU load is unmeasured.
 
-## Deploying phases 5 and 6
+## Release (2026-11-28)
 
-1. `./build.sh && tools-session/deploy.sh`: installs and restarts the session's tiecomp (phase 6
-   and the first GPU run of these phases). It rolls back by itself if the new build does not come up,
-   and keeps `~/.local/bin/tiecomp.prev`. `tests/deploytest.sh` checks it.
-2. Later, for the cube: commit tiewm's branch, run its `packaging/arch/build.sh`, `pacman -U` the
-   package, log in again. The tiewm packaged on 2026-11-27 (wobble, no cube) is saved in
-   `../tiewm/dist/*.pkg.tar.zst.949908d`, the 0.5.1 release in `*.released`.
-
-Either order is safe (tests/cube.sh); this one changes one thing at a time.
+- tiecomp 0.6.0 on GitHub (MIT). The tag is source; the `.deb`, `.rpm` and Arch packages on the release were added after
+  it, from the same `src/` and `panel/`. Build them from a commit with `packaging/arch/build.sh`,
+  `packaging/docker-deb.sh` and `packaging/rpm/docker-rpm.sh`.
+- Packages installed and ran on Xvfb (software GL) in Debian 12, Ubuntu 24.04, AlmaLinux 9, Fedora and Arch containers.
+- The website's download links are pinned to the release version: update them with each release. Its source is `site/`,
+  which git ignores.
 
 ## Safety and testing
 
 - Develop nested in Xephyr and test on Xvfb; texture_from_pixmap works on both (software GL).
-- A hung compositor can leave the screen frozen. Before running on the real display: a shortcut that
-  runs `pkill -9 tiecomp` from outside the process, plus an internal frame watchdog.
+- A hung compositor can leave the screen frozen. There is an internal frame watchdog; a shortcut that
+  kills tiecomp from outside the process has not been set up.
 - Scenario checks that compare screenshots, in the style of tiewm's.
 
-## Open questions
+## Open items
 
-- Cube with two monitors: one cube per screen, or one across both?
-- Number of desktops the cube should assume (it needs at least 3 to look like one; 4 is natural).
+Not measured or tried:
+
+- Tearing and frame cost under load (video, games); the cube's GPU load.
+- Several monitors; other GPUs and drivers on real hardware.
+- Screen resize, wallpaper changes from a real setter, DPMS or suspend with the watchdog.
+- The packaged panel on screen, on distros other than Arch.
+
+Known limits:
+
+- Every change redraws the whole screen (no buffer-age or partial repaint).
+- Fullscreen bypass only when one window covers all monitors together.
+- With several monitors, one cube spans them all. Undecided: one cube per screen instead?
+- Shadows are always black; a shaped window's shadow follows its rectangle.
+- Keyboard moves and resizing do not wobble.
+- A repaint landing just as a window closes could still animate an empty frame (see Animations).
+
+To look into:
+
+- The debug log shows X errors, mostly `BadWindow`. They look like races with closing windows; not each one has been traced.
+- The X server log showed "Page flip failed" as each of several games started (2026-11-28). Whether tiecomp's fullscreen
+  bypass causes it has not been checked.
+- The session wrapper still runs with debug logging on.
