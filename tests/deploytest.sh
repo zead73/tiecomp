@@ -26,6 +26,12 @@ cmp -s out/tiecomp $T/home/.local/bin/tiecomp && ok "the new build is installed"
 cmp -s $OLDBUILD $T/home/.local/bin/tiecomp.prev && ok "the old one is kept" || bad "no .prev"
 [ "$(tc get inactive_opacity | head -1)" = "value 0.7" ] && ok "slider values carried over" || bad "value lost"
 [ -f $T/home/.config/tiecomp/rules.conf ] && ok "example rules added" || bad "no rules"
+# an unsaved picture, spaces in its name, survives a redeploy
+magick -size 20x20 xc:red "png:$T/two words.png"
+tc set cube_image "$T/two words.png" >/dev/null
+env $E bash tools-session/deploy.sh >$T/again.log 2>&1
+[ "$(tc get cube_image | head -1)" = "value $T/two words.png" ] && ok "a picture path with spaces is carried over" || bad "picture: $(tc get cube_image | head -1)"
+tc set cube_image >/dev/null
 # a build that dies at once, from a copy of the tree
 cp tools-session/deploy.sh tools-session/tiecomp-session $T/tree/tools-session/
 cp rules.conf.example $T/tree/; cp out/tcpanel $T/tree/out/

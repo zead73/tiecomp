@@ -1,14 +1,14 @@
 # tiecomp: plan
 
 An X11 compositor in Free Pascal with a slider control panel, wobbly windows and a desktop cube.
-Status 2026-11-29: all phases (0-6) done, in use on the author's desktop, and released as 0.6.0 with Arch, Debian and RPM
+Status 2026-12-28: all phases (0-6) done, in use on the author's desktop, and released as 0.7.0 with Arch, Debian and RPM
 packages. What is still open is listed under [Open items](#open-items). The phase results below record each phase as it was
 when finished; later events are noted in them.
 
 ## Decided
 
 - Separate program from tiewm; tiewm sends it hints.
-- Name `tiecomp`. Released as 0.6.0 on 2026-11-28.
+- Name `tiecomp`. Released as 0.6.0 on 2026-11-28, 0.7.0 on 2026-12-28.
 
 ## Approach
 
@@ -271,7 +271,7 @@ differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ withou
   Xvfb. The watchdog is widened to 30 s for it.
 - `tests/cube.sh` checks it (skipping the old-tiewm part when `/usr/bin/tiewm` is a new one). The
   panel's Clear and Browse were clicked through on Xvfb. Not tried on the real screen.
-- Built here with FPC 3.2.4. The packages (FPC 3.2.2 in their containers) were not rebuilt.
+- Released in 0.7.0; the tag is the commit its packages were built from.
 
 ## Safety and testing
 

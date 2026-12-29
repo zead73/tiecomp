@@ -1,7 +1,7 @@
 # Maintainer: tiecomp <noreply@users.noreply.github.com>
 # Built from a tarball of the checked-out commit: run packaging/arch/build.sh, which makes it with git archive and calls makepkg.
 pkgname=tiecomp
-pkgver=0.6.0
+pkgver=0.7.0
 pkgrel=1
 pkgdesc='X11 compositor with a slider panel, wobbly windows and a desktop cube, written in Free Pascal'
 arch=(x86_64)

@@ -4,7 +4,7 @@ An X11 compositor written in Free Pascal (FPC 3.2.2, plain Xlib and GLX), with a
 desktop cube. It takes the place of picom. It is a companion to [tiewm](https://github.com/zead73/tiewm), but runs under
 other window managers too, without the two effects that need tiewm's help.
 
-Status (tiecomp 0.6.0): new. In use on the author's desktop on one machine (AMD Radeon RX 7600 XT, one 2560x1440 screen).
+Status (tiecomp 0.7.0): new. In use on the author's desktop on one machine (AMD Radeon RX 7600 XT, one 2560x1440 screen).
 Other drivers and several monitors have not been tried on real hardware.
 
 ## Features
@@ -27,9 +27,9 @@ Download the package for your distribution from the [Releases page](https://gith
 
 | Distribution | Install |
 |---|---|
-| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiecomp_0.6.0_amd64.deb` |
-| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiecomp-0.6.0-1.el9.x86_64.rpm` |
-| Arch Linux (x86_64) | `sudo pacman -U tiecomp-0.6.0-1-x86_64.pkg.tar.zst` |
+| Debian 12+ / Ubuntu (amd64) | `sudo apt install ./tiecomp_0.7.0_amd64.deb` |
+| Fedora, RHEL / AlmaLinux / Rocky 9+ (x86_64) | `sudo dnf install ./tiecomp-0.7.0-1.el9.x86_64.rpm` |
+| Arch Linux (x86_64) | `sudo pacman -U tiecomp-0.7.0-1-x86_64.pkg.tar.zst` |
 
 On RHEL, AlmaLinux and Rocky, enable EPEL first (`sudo dnf install epel-release`): the panel needs `qt5pas` from it.
 
@@ -45,7 +45,7 @@ mkdir -p ~/.config/tiecomp && cp /usr/share/doc/tiecomp/rules.conf.example ~/.co
 
 - An X server with the Composite, Damage, Shape and XFixes extensions.
 - OpenGL 3.3 with `GLX_EXT_texture_from_pixmap`.
-- To build: FPC 3.2.2, the X11 and GL development libraries, and Lazarus with the Qt5 widgetset and `qt5pas` for the panel.
+- To build: FPC 3.2.2 or 3.2.4, the X11 and GL development libraries, and Lazarus with the Qt5 widgetset and `qt5pas` for the panel.
   On Arch: `fpc lazarus-qt5 qt5pas libxcomposite libxdamage libxfixes libxext mesa`.
 
 ## Build and run from source

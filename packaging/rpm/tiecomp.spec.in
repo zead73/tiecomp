@@ -51,5 +51,8 @@ install -Dpm644 packaging/tcpanel.desktop %{buildroot}%{_datadir}/applications/t
 %{_datadir}/applications/tcpanel.desktop
 
 %changelog
-* Sat Nov 28 2026 tiecomp <noreply@users.noreply.github.com> - @VERSION@-1
+* Mon Dec 28 2026 tiecomp <noreply@users.noreply.github.com> - @VERSION@-1
+- A picture behind the desktop cube
+
+* Sat Nov 28 2026 tiecomp <noreply@users.noreply.github.com> - 0.6.0-1
 - First RPM package

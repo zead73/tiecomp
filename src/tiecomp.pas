@@ -16,7 +16,7 @@ uses
   tcconf, tcsock, tcanim, tcwobble, tcrules;
 
 const
-  Version = '0.6.0';
+  Version = '0.7.0';
   BypassDelay = 300;       { ms a window must stay fullscreen before unredirecting }
   WatchdogSeconds = 5;     { SIGALRM kills a hung compositor, freeing the screen }
   PictureSeconds = 30;     { reading a very large picture is not being hung }
