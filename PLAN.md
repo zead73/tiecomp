@@ -260,6 +260,19 @@ differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ withou
 - The website's download links are pinned to the release version: update them with each release. Its source is `site/`,
   which git ignores.
 
+## Cube picture (2026-12-28)
+
+- `cube_image` is the first setting that is a path, not a number. `list` reports it as
+  `setting cube_image path DESCRIPTION<tab>FILE`; `set` takes the rest of the line, spaces included.
+- Decoded with FPC's fcl-image (no new library to install), told apart by contents. `set` refuses a
+  missing, unreadable or oversized picture and keeps the old one; a bad one in the config file gives
+  the plain colour and stays named, so `save` does not drop it.
+- Reading it holds up the compositor once: 0.1 s for a 1408x768 PNG, 0.6 s for a 3840x2160 PNG, on
+  Xvfb. The watchdog is widened to 30 s for it.
+- `tests/cube.sh` checks it (skipping the old-tiewm part when `/usr/bin/tiewm` is a new one). The
+  panel's Clear and Browse were clicked through on Xvfb. Not tried on the real screen.
+- Built here with FPC 3.2.4. The packages (FPC 3.2.2 in their containers) were not rebuilt.
+
 ## Safety and testing
 
 - Develop nested in Xephyr and test on Xvfb; texture_from_pixmap works on both (software GL).
@@ -268,6 +281,9 @@ differ), `tests/nestedlook.sh` (nested tiewm: about 100 of 1440000 differ withou
 - Scenario checks that compare screenshots, in the style of tiewm's.
 
 ## Open items
+
+- `tests/run.sh`: the three panel slider checks fail (87/90) since at least e5ae888, on FPC 3.2.4;
+  the panel opens at another place than the test clicks. Cause not looked into.
 
 Not measured or tried:
 

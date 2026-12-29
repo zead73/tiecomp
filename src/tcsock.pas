@@ -40,7 +40,7 @@ type
 { '' if there is nowhere safe to put it }
 function SocketPath: string;
 { Sends one command; False if no server answered in time }
-function Request(const Path, Line: string; out Reply: string): Boolean;
+function Request(const Path, Line: string; out Reply: string; TimeoutMs: Integer = 500): Boolean;
 
 implementation
 
@@ -225,7 +225,7 @@ begin
     if FClients[I].Fd >= 0 then Read(I);
 end;
 
-function Request(const Path, Line: string; out Reply: string): Boolean;
+function Request(const Path, Line: string; out Reply: string; TimeoutMs: Integer): Boolean;
 var
   Fd: cint;
   Addr: TUnixAddr;
@@ -254,8 +254,8 @@ begin
   Fd := fpSocket(AF_UNIX, SOCK_STREAM, 0);
   if Fd < 0 then Exit;
   try
-    Time.tv_sec := 0;
-    Time.tv_usec := 500000;
+    Time.tv_sec := TimeoutMs div 1000;
+    Time.tv_usec := (TimeoutMs mod 1000) * 1000;
     fpSetSockOpt(Fd, SOL_SOCKET, SO_RCVTIMEO, @Time, SizeOf(Time));
     fpSetSockOpt(Fd, SOL_SOCKET, SO_SNDTIMEO, @Time, SizeOf(Time));
     if fpConnect(Fd, PSockAddr(@Addr), SizeOf(Addr)) <> 0 then Exit;

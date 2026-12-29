@@ -45,8 +45,21 @@ const
     (Name: 'cube_time';       Min: 0;   Max: 3;   Step: 0.05; Default: 0.5;  Descr: 'Desktop cube turn time (s)'),
     (Name: 'cube_zoom';       Min: 0;   Max: 0.5; Step: 0.01; Default: 0.2;  Descr: 'Cube: pull back while turning'));
 
+type
+  { settings that name a file; '' means none }
+  TPathId = (piCubeImage);
+
+  TPathSetting = record
+    Name, Descr: string;
+  end;
+
+const
+  PathSettings: array[TPathId] of TPathSetting = (
+    (Name: 'cube_image'; Descr: 'Picture behind the cube'));
+
 var
   Values: array[TSettingId] of Double;
+  Paths: array[TPathId] of string;
 
 function ConfigPath: string;
 procedure LoadConfig;
@@ -57,7 +70,7 @@ function Command(const Line: string; out Changed: Boolean): string;
 implementation
 
 uses
-  Classes, SysUtils, Math, tclog;
+  Classes, SysUtils, Math, BaseUnix, tclog;
 
 var
   Dot: TFormatSettings;
@@ -92,12 +105,38 @@ begin
   Result := False;
 end;
 
+function FindPath(const Name: string; out Id: TPathId): Boolean;
+var
+  I: TPathId;
+begin
+  for I := Low(TPathId) to High(TPathId) do
+    if PathSettings[I].Name = Name then
+    begin
+      Id := I;
+      Exit(True);
+    end;
+  Id := Low(TPathId);
+  Result := False;
+end;
+
+{ Whether the file is there is not checked here: a saved path must survive a
+  drive that is not mounted yet }
+function AssignPath(Id: TPathId; Text: string): string;
+begin
+  if Copy(Text, 1, 2) = '~/' then Text := GetEnvironmentVariable('HOME') + Copy(Text, 2, MaxInt);
+  if (Text <> '') and (Text[1] <> '/') then Exit(PathSettings[Id].Name + ' needs a full path');
+  Paths[Id] := Text;
+  Result := '';
+end;
+
 { '' on success, otherwise why not }
 function Assign(const Name, Text: string): string;
 var
   Id: TSettingId;
+  Path: TPathId;
   V: Double;
 begin
+  if FindPath(Name, Path) then Exit(AssignPath(Path, Text));
   if not FindSetting(Name, Id) then Exit('unknown setting ' + Name);
   if not TryStrToFloat(Text, V, Dot) or IsNan(V) or IsInfinite(V) then Exit('not a number: ' + Text);
   if (V < Settings[Id].Min) or (V > Settings[Id].Max) then
@@ -113,8 +152,10 @@ var
   I, P: Integer;
   S, Why: string;
   Id: TSettingId;
+  Path: TPathId;
 begin
   for Id := Low(TSettingId) to High(TSettingId) do Values[Id] := Settings[Id].Default;
+  for Path := Low(TPathId) to High(TPathId) do Paths[Path] := '';
   if not FileExists(ConfigPath) then Exit;
   Lines := TStringList.Create;
   try
@@ -142,6 +183,7 @@ function SaveConfig: string;
 var
   Lines: TStringList;
   Id: TSettingId;
+  PathId: TPathId;
   Path: string;
 begin
   Result := '';
@@ -151,6 +193,8 @@ begin
     Lines.Add('# tiecomp settings. "save" rewrites this file.');
     for Id := Low(TSettingId) to High(TSettingId) do
       Lines.Add(Settings[Id].Name + ' = ' + Num(Values[Id]));
+    for PathId := Low(TPathId) to High(TPathId) do
+      if Paths[PathId] <> '' then Lines.Add(PathSettings[PathId].Name + ' = ' + Paths[PathId]);
     try
       if not ForceDirectories(ExtractFileDir(ExpandFileName(Path))) then Exit('cannot create the config folder');
       Lines.SaveToFile(Path + '.new');
@@ -167,7 +211,36 @@ function Command(const Line: string; out Changed: Boolean): string;
 var
   Words: TStringList;
   Id: TSettingId;
+  Path: TPathId;
   Why: string;
+
+  { what follows the first two words, spaces and all }
+  function Rest: string;
+  var
+    I, N: Integer;
+  begin
+    I := 1;
+    for N := 1 to 2 do
+    begin
+      while (I <= Length(Line)) and (Line[I] in [' ', #9]) do Inc(I);
+      while (I <= Length(Line)) and not (Line[I] in [' ', #9]) do Inc(I);
+    end;
+    Result := Trim(Copy(Line, I, MaxInt));
+  end;
+
+  { a picture newly chosen must be a plain file: opening a pipe would hang us }
+  function Usable(const Name: string): string;
+  var
+    Full: string;
+    Info: Stat;
+  begin
+    Result := '';
+    Full := Name;
+    if Copy(Full, 1, 2) = '~/' then Full := GetEnvironmentVariable('HOME') + Copy(Full, 2, MaxInt);
+    if (Full = '') or (Full[1] <> '/') then Exit;    { AssignPath answers these }
+    if FpStat(Full, Info) <> 0 then Exit('no such file: ' + Full);
+    if not FpS_ISREG(Info.st_mode) then Exit('not a file: ' + Full);
+  end;
 
   function Reply(const Error: string): string;
   begin
@@ -187,12 +260,24 @@ begin
         with Settings[Id] do
           Result := Result + 'setting ' + Name + ' float ' + Num(Min) + ' ' + Num(Max) + ' ' + Num(Step) + ' ' +
             Num(Default) + ' ' + Num(Values[Id]) + ' ' + Descr + #10;
+      { a tab ends the description: both it and the path may hold spaces }
+      for Path := Low(TPathId) to High(TPathId) do
+        Result := Result + 'setting ' + PathSettings[Path].Name + ' path ' + PathSettings[Path].Descr + #9 +
+          Paths[Path] + #10;
       Result := Result + 'ok'#10;
     end
     else if (Words[0] = 'get') and (Words.Count = 2) then
     begin
+      if FindPath(Words[1], Path) then Exit('value ' + Paths[Path] + #10'ok'#10);
       if not FindSetting(Words[1], Id) then Exit(Reply('unknown setting ' + Words[1]));
       Result := 'value ' + Num(Values[Id]) + #10'ok'#10;
+    end
+    else if (Words[0] = 'set') and (Words.Count >= 2) and FindPath(Words[1], Path) then
+    begin
+      Why := Usable(Rest);
+      if Why = '' then Why := AssignPath(Path, Rest);
+      Changed := Why = '';
+      Result := Reply(Why);
     end
     else if (Words[0] = 'set') and (Words.Count = 3) then
     begin

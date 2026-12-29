@@ -8,7 +8,7 @@ unit tcpmain;
 interface
 
 uses
-  Classes, SysUtils, Math, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, tcsock;
+  Classes, SysUtils, Math, Forms, Controls, StdCtrls, ExtCtrls, ComCtrls, Dialogs, tcsock;
 
 type
   TRow = class
@@ -16,6 +16,9 @@ type
     Min, Max, Step, Default: Double;
     Caption, Value: TLabel;
     Bar: TTrackBar;
+    { a setting that names a file has these instead of a slider }
+    Path: TEdit;
+    Browse, Clear: TButton;
   end;
 
   TPanelForm = class(TForm)
@@ -27,10 +30,14 @@ type
     FTimer: TTimer;
     FFilling: Boolean;    { set while we move sliders ourselves }
     function Row(I: Integer): TRow;
-    function Send(const Line: string; out Reply: string): Boolean;
+    function Send(const Line: string; out Reply: string; TimeoutMs: Integer = 500): Boolean;
     function AddButton(const ALabel: string; X: Integer; Handler: TNotifyEvent): TButton;
     procedure SetConnected(Connected: Boolean);
     procedure BarChange(Sender: TObject);
+    procedure BrowseClick(Sender: TObject);
+    procedure ClearClick(Sender: TObject);
+    procedure SetPath(R: TRow; const Value: string);
+    procedure PathRow(const Line: string);
     procedure SaveClick(Sender: TObject);
     procedure RevertClick(Sender: TObject);
     procedure DefaultsClick(Sender: TObject);
@@ -104,9 +111,9 @@ begin
   Result.OnClick := Handler;
 end;
 
-function TPanelForm.Send(const Line: string; out Reply: string): Boolean;
+function TPanelForm.Send(const Line: string; out Reply: string; TimeoutMs: Integer): Boolean;
 begin
-  Result := Request(SocketPath, Line, Reply);
+  Result := Request(SocketPath, Line, Reply, TimeoutMs);
   if not Result then SetConnected(False)
   else if Pos('err ', Reply) = 1 then FStatus.Caption := Trim(Copy(Reply, 5, MaxInt));
 end;
@@ -115,7 +122,13 @@ procedure TPanelForm.SetConnected(Connected: Boolean);
 var
   I: Integer;
 begin
-  for I := 0 to FRows.Count - 1 do Row(I).Bar.Enabled := Connected;
+  for I := 0 to FRows.Count - 1 do
+    if Row(I).Bar <> nil then Row(I).Bar.Enabled := Connected
+    else
+    begin
+      Row(I).Browse.Enabled := Connected;
+      Row(I).Clear.Enabled := Connected;
+    end;
   FSave.Enabled := Connected;
   FRevert.Enabled := Connected;
   FDefaults.Enabled := Connected;
@@ -132,6 +145,96 @@ begin
   if R.Bar.Position <> P then R.Bar.Position := P;
   FFilling := False;
   R.Value.Caption := FormatFloat('0.00', V);
+end;
+
+{ setting NAME path DESCRIPTION<tab>FILE }
+procedure TPanelForm.PathRow(const Line: string);
+var
+  Head, Value, Key: string;
+  P, J, Y: Integer;
+  R: TRow;
+begin
+  P := Pos(#9, Line);
+  if P = 0 then Exit;
+  Value := Copy(Line, P + 1, MaxInt);
+  Head := Copy(Line, Length('setting ') + 1, P - Length('setting ') - 1);
+  P := Pos(' path ', Head);
+  if P = 0 then Exit;
+  Key := Copy(Head, 1, P - 1);
+  R := nil;
+  for J := 0 to FRows.Count - 1 do
+    if Row(J).Name = Key then R := Row(J);
+  if R = nil then
+  begin
+    R := TRow.Create;
+    R.Name := Key;
+    Y := Margin + FRows.Count * RowHeight;
+    R.Caption := TLabel.Create(Self);
+    R.Caption.Parent := FBox;
+    R.Caption.Caption := Copy(Head, P + Length(' path '), MaxInt);
+    R.Caption.SetBounds(Margin, Y, 300, 20);
+    R.Path := TEdit.Create(Self);
+    R.Path.Parent := FBox;
+    R.Path.ReadOnly := True;
+    R.Path.TextHint := 'none';
+    R.Path.SetBounds(Margin, Y + 22, PanelWidth - 204, 28);
+    R.Browse := TButton.Create(Self);
+    R.Browse.Parent := FBox;
+    R.Browse.Caption := 'Browse...';
+    R.Browse.SetBounds(PanelWidth - 186, Y + 22, 90, 28);
+    R.Browse.OnClick := @BrowseClick;
+    R.Clear := TButton.Create(Self);
+    R.Clear.Parent := FBox;
+    R.Clear.Caption := 'Clear';
+    R.Clear.SetBounds(PanelWidth - 90, Y + 22, 66, 28);
+    R.Clear.OnClick := @ClearClick;
+    FRows.Add(R);
+  end;
+  if R.Path.Text <> Value then R.Path.Text := Value;
+end;
+
+procedure TPanelForm.SetPath(R: TRow; const Value: string);
+var
+  Reply: string;
+begin
+  { reading a large picture takes the compositor a moment }
+  if not Send(Trim('set ' + R.Name + ' ' + Value), Reply, 15000) then Exit;
+  if Pos('ok', Reply) <> 1 then Exit;
+  R.Path.Text := Value;
+  FStatus.Caption := 'Not saved';
+end;
+
+procedure TPanelForm.BrowseClick(Sender: TObject);
+var
+  I: Integer;
+  R: TRow;
+  Dialog: TOpenDialog;
+begin
+  for I := 0 to FRows.Count - 1 do
+  begin
+    R := Row(I);
+    if R.Browse <> Sender then Continue;
+    Dialog := TOpenDialog.Create(Self);
+    try
+      Dialog.Title := R.Caption.Caption;
+      Dialog.Filter := 'Pictures (PNG, JPEG, BMP)|*.png;*.jpg;*.jpeg;*.bmp;*.PNG;*.JPG;*.JPEG;*.BMP|All files|*';
+      Dialog.Options := Dialog.Options + [ofFileMustExist];
+      Dialog.InitialDir := GetEnvironmentVariable('HOME') + '/Pictures';
+      if not DirectoryExists(Dialog.InitialDir) then Dialog.InitialDir := GetEnvironmentVariable('HOME');
+      if R.Path.Text <> '' then Dialog.InitialDir := ExtractFileDir(R.Path.Text);
+      if Dialog.Execute then SetPath(R, Dialog.FileName);
+    finally
+      Dialog.Free;
+    end;
+  end;
+end;
+
+procedure TPanelForm.ClearClick(Sender: TObject);
+var
+  I: Integer;
+begin
+  for I := 0 to FRows.Count - 1 do
+    if Row(I).Clear = Sender then SetPath(Row(I), '');
 end;
 
 { Reads the settings table, creating rows the first time they appear }
@@ -156,6 +259,11 @@ begin
     for I := 0 to Lines.Count - 1 do
     begin
       Line := Lines[I];
+      if (Copy(Line, 1, 8) = 'setting ') and (Pos(#9, Line) > 0) then
+      begin
+        PathRow(Line);
+        Continue;
+      end;
       Words.Clear;
       ExtractStrings([' '], [], PChar(Line), Words);
       { setting NAME float MIN MAX STEP DEFAULT VALUE DESCRIPTION... }
@@ -239,7 +347,7 @@ procedure TPanelForm.RevertClick(Sender: TObject);
 var
   Reply: string;
 begin
-  if Send('reload', Reply) then
+  if Send('reload', Reply, 15000) then
   begin
     FStatus.Caption := '';
     Refresh;
@@ -252,7 +360,8 @@ var
 begin
   { moving the sliders sends the values }
   for I := 0 to FRows.Count - 1 do
-    Row(I).Bar.Position := Round((Row(I).Default - Row(I).Min) / Row(I).Step);
+    if Row(I).Bar <> nil then Row(I).Bar.Position := Round((Row(I).Default - Row(I).Min) / Row(I).Step)
+    else SetPath(Row(I), '');
 end;
 
 { Picks up a restarted compositor, and changes made with tiecomp --msg }

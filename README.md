@@ -17,7 +17,7 @@ Other drivers and several monitors have not been tried on real hardware.
 | Shadows, rounded corners, dual kawase background blur | no |
 | Per-window rules | no |
 | Wobbly windows while dragging | **yes** |
-| Desktop cube on workspace switch | **yes** |
+| Desktop cube on workspace switch, with a picture behind it if you like | **yes** |
 
 All values are adjusted live with sliders in the panel, or from a shell.
 
@@ -84,6 +84,14 @@ tiecomp --msg reload
 ```
 
 Set `cube_time`, `wobble` or `blur_strength` to 0 to turn that effect off.
+
+`cube_image` names a picture to show behind the turning cube: PNG, JPEG or BMP, scaled to fill the screen with the
+overhang cut off. Choose it with "Browse..." at the bottom of the panel, or give a full path; with no path it is cleared:
+
+```
+tiecomp --msg set cube_image ~/Pictures/stars.jpg
+tiecomp --msg set cube_image
+```
 
 ## Testing
 

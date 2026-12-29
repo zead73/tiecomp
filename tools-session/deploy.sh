@@ -18,7 +18,9 @@ done
 SAVED=
 if [ -n "$OLD" ]; then
   mapfile -d '' SESSION_ENV </proc/$OLD/environ
-  SAVED=$(env "${SESSION_ENV[@]}" "$BIN/tiecomp" --msg list | awk '/^setting/{print $2, $8}')
+  # a path setting keeps its file, spaces and all, after a tab
+  SAVED=$(env "${SESSION_ENV[@]}" "$BIN/tiecomp" --msg list |
+    awk '/^setting/ { print $2, $3 == "path" ? substr($0, index($0, "\t") + 1) : $8 }')
 fi
 # running the script twice must not lose the last good build
 if [ -x "$BIN/tiecomp" ] && ! cmp -s out/tiecomp "$BIN/tiecomp"; then cp -p "$BIN/tiecomp" "$BIN/tiecomp.prev"; fi

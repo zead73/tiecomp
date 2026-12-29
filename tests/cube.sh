@@ -96,6 +96,45 @@ is 3 3 0D0F17 "half way: background beyond the far edge"
 msg freeze 100
 is 400 300 00FF00 "turn done: the new workspace, flat"
 msg freeze 100; msg freeze off
+
+# a picture behind the cube. Red over blue shows which way up it is; the name
+# has spaces and no ending, so only the contents say what it is
+desk 0; sleep 3.2
+magick -size 800x300 xc:'#A01010' -size 800x300 xc:'#1010A0' -append "png:$O/two tone picture"
+magick -size 200x200 xc:'#108010' "jpg:$O/green.jpg"
+magick -size 800x600 xc:none "png:$O/clear.png"
+echo "not a picture" >$O/broken.png
+msg set cube_image "$O/two tone picture"
+[ "$(out/tiecomp --msg get cube_image | head -1)" = "value $O/two tone picture" ] && ok "a path with spaces is kept whole" || bad "path: $(out/tiecomp --msg get cube_image)"
+out/tiecomp --msg list | grep -q "^setting cube_image path .*$(printf '\t')$O/two tone picture$" && ok "and listed for the panel" || bad "not listed"
+msg freeze 50
+wmctrl -s 1
+is 3 3 A01010 "the picture shows beyond the cube, top"
+is 3 596 1010A0 "and the right way up, bottom"
+is 200 300 D20000 "the cube is drawn over it"
+for f in "$O/broken.png" "$O/nothing.png" "relative.png" "$O"; do
+  out/tiecomp --msg set cube_image "$f" | grep -q '^err ' && ok "refused: ${f#$O/}" || bad "accepted $f"
+done
+is 3 3 A01010 "a refused picture leaves the old one"
+msg set cube_image $O/green.jpg
+is 3 3 108010 "a JPEG, stretched over the screen from a smaller one"
+is 797 596 108010 "to the far corner"
+msg set cube_image $O/clear.png
+is 3 3 0D0F17 "a transparent picture shows the plain colour"
+msg set cube_image "$O/two tone picture"
+msg save
+grep -qx "cube_image = $O/two tone picture" $TIECOMP_CONFIG && ok "saved" || bad "not saved: $(cat $TIECOMP_CONFIG)"
+msg set cube_image
+is 3 3 0D0F17 "cleared: the plain colour again"
+msg reload
+msg set cube_time 3
+is 3 3 A01010 "reload brings the saved one back"
+sed -i "s|^cube_image = .*|cube_image = $O/broken.png|" $TIECOMP_CONFIG
+msg reload; msg set cube_time 3
+is 3 3 0D0F17 "a bad picture in the config file: the plain colour"
+out/tiecomp --msg get cube_image | grep -q "broken.png" && ok "and stays named, so save does not drop it" || bad "dropped"
+msg set cube_image
+msg freeze 100; msg freeze off
 desk 0; sleep 3.2
 msg freeze 50
 wmctrl -s 3

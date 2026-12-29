@@ -50,6 +50,11 @@ type
     FConfigs: array[0..32] of TPixConfig;
     FRootWin: TWin;          { the wallpaper, dressed up as a window }
     FRootAtoms: array[0..1] of TAtom;
+    FBackTex: GLuint;        { the picture behind the cube, 0 = none }
+    FBackW, FBackH: Integer;
+    FBackPath: string;
+    FBackAge: LongInt;       { to notice the same file written again }
+    procedure DrawBackdrop;
     procedure ClickThrough(W: TWindow);
     procedure MakeOutput;
     procedure MakeProgram;
@@ -80,6 +85,9 @@ type
     { the turn from one workspace to another, Steps faces on (negative: back) }
     procedure PaintCube(Wins: TWinList; From, Steps, Desks: Integer; Progress, Zoom: Double);
     procedure DropFaces;
+    { '' for the plain colour. Returns why a picture could not be used, and
+      then keeps what was there before }
+    function SetBackdrop(const Path: string): string;
     procedure Show;
     procedure Hide;
     destructor Destroy; override;
@@ -87,7 +95,14 @@ type
 
 implementation
 
+uses
+  Classes, FPImage, FPReadPNG, FPReadJPEG, FPReadBMP;
+
 const
+  { what surrounds the cube without a picture, and shows through a
+    transparent one }
+  BackRed = 0.05; BackGreen = 0.06; BackBlue = 0.09;
+
   WobbleCells = 24;     { per side, for a wobbling window }
 
   VertexSrc: PChar =
@@ -972,6 +987,114 @@ begin
   SetLength(FFaceFbo, 0);
 end;
 
+function TRenderer.SetBackdrop(const Path: string): string;
+var
+  Stream: TFileStream;
+  Img: TFPMemoryImage;
+  Pixels: PByte;
+  P: PByte;
+  C: TFPColor;
+  X, Y, Age: Integer;
+  Most: GLint;
+  Tex: GLuint;
+
+  { one channel over the plain colour, as much as the pixel is opaque }
+  function Over(Value: Word; Back: Double): Byte;
+  begin
+    Result := Round((Value / 65535 * C.Alpha / 65535 + Back * (1 - C.Alpha / 65535)) * 255);
+  end;
+
+begin
+  Result := '';
+  if Path = '' then
+  begin
+    if FBackTex <> 0 then glDeleteTextures(1, @FBackTex);
+    FBackTex := 0;
+    FBackPath := '';
+    Exit;
+  end;
+  Age := FileAge(Path);
+  if (FBackTex <> 0) and (Path = FBackPath) and (Age = FBackAge) then Exit;
+  Stream := nil;
+  Img := nil;
+  Pixels := nil;
+  try
+    try
+      Stream := TFileStream.Create(Path, fmOpenRead or fmShareDenyNone);
+      Img := TFPMemoryImage.Create(0, 0);
+      Img.UsePalette := False;
+      { the kind is told from the contents, not the name }
+      Img.LoadFromStream(Stream);
+      Most := 0;
+      glGetIntegerv(GL_MAX_TEXTURE_SIZE, @Most);
+      if (Img.Width < 1) or (Img.Height < 1) or (Img.Width > Most) or (Img.Height > Most) then
+        Exit(Format('the picture is %dx%d; the most is %d a side', [Img.Width, Img.Height, Most]));
+      GetMem(Pixels, PtrUInt(Img.Width) * Img.Height * 4);
+      P := Pixels;
+      for Y := 0 to Img.Height - 1 do
+        for X := 0 to Img.Width - 1 do
+        begin
+          C := Img.Colors[X, Y];
+          P[0] := Over(C.Red, BackRed);
+          P[1] := Over(C.Green, BackGreen);
+          P[2] := Over(C.Blue, BackBlue);
+          P[3] := 255;
+          Inc(P, 4);
+        end;
+      glGenTextures(1, @Tex);
+      glBindTexture(GL_TEXTURE_2D, Tex);
+      glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, Img.Width, Img.Height, 0, GL_RGBA, GL_UNSIGNED_BYTE, Pixels);
+      { smaller levels, so a picture much larger than the screen does not shimmer }
+      glGenerateMipmap(GL_TEXTURE_2D);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+      if FBackTex <> 0 then glDeleteTextures(1, @FBackTex);
+      FBackTex := Tex;
+      FBackW := Img.Width;
+      FBackH := Img.Height;
+      FBackPath := Path;
+      FBackAge := Age;
+      Log(Format('cube picture %s (%dx%d)', [Path, FBackW, FBackH]));
+    except
+      { a damaged or strange file must not take the compositor down }
+      on E: Exception do Result := 'cannot read the picture: ' + E.Message;
+    end;
+  finally
+    FreeMem(Pixels);
+    Img.Free;
+    Stream.Free;
+  end;
+end;
+
+{ The picture fills the screen, keeping its shape; what overhangs is cut off }
+procedure TRenderer.DrawBackdrop;
+var
+  K, W, H: Double;
+begin
+  if FBackTex = 0 then Exit;
+  K := Max(FWidth / FBackW, FHeight / FBackH);
+  W := FBackW * K;
+  H := FBackH * K;
+  glUseProgram(FProg);
+  glBindVertexArray(FVao);
+  glBindTexture(GL_TEXTURE_2D, FBackTex);
+  glUniform2f(uScreen, FWidth, FHeight);
+  glUniform4f(uRect, (FWidth - W) / 2, (FHeight - H) / 2, W, H);
+  glUniform1f(uOpacity, 1);
+  glUniform2f(uAnim, 1, 0);
+  glUniform1i(uWobbly, 0);
+  glUniform1i(uMode, 0);
+  glUniform1f(uCorner, 0);
+  glUniform1f(uDim, 0);
+  glUniform1f(uRim, 0);
+  glUniform1i(uFlip, 0);
+  glUniform1i(uAlpha, 0);
+  FBent := False;
+  Quad(nil, 0, 0, Ceil(W), Ceil(H));
+end;
+
 procedure TRenderer.PaintCube(Wins: TWinList; From, Steps, Desks: Integer; Progress, Zoom: Double);
 var
   I, Count, Way, Sides: Integer;
@@ -995,8 +1118,9 @@ begin
   glViewport(0, 0, FWidth, FHeight);
   glDisable(GL_BLEND);
   glDisable(GL_SCISSOR_TEST);
-  glClearColor(0.05, 0.06, 0.09, 1);
+  glClearColor(BackRed, BackGreen, BackBlue, 1);
   glClear(GL_COLOR_BUFFER_BIT);
+  DrawBackdrop;
   glUseProgram(FCubeProg);
   glBindVertexArray(FVao);
   glUniform2f(uExtent, FWidth, FHeight);
@@ -1034,6 +1158,7 @@ begin
     FRootWin.Free;
   end;
   DropFaces;
+  SetBackdrop('');
   glXMakeCurrent(FDpy, None, nil);
   glXDestroyContext(FDpy, FCtx);
   XDestroyWindow(FDpy, FOut);

@@ -19,6 +19,7 @@ const
   Version = '0.6.0';
   BypassDelay = 300;       { ms a window must stay fullscreen before unredirecting }
   WatchdogSeconds = 5;     { SIGALRM kills a hung compositor, freeing the screen }
+  PictureSeconds = 30;     { reading a very large picture is not being hung }
   UnmapGrace = 20;         { ms given the window manager to say why it unmapped }
   HoldLimit = 200;         { ms a frame may stay without its client before it is redrawn }
 
@@ -52,6 +53,7 @@ type
     Frozen: Double;        { debugging: hold animations at this progress, or -1 }
     function CubeAt: Double;
     function OnCommand(const Line: string): string;
+    procedure UseBackdrop;
     function RootValue(Atom: TAtom; Default: Integer): Integer;
     procedure ReadKeep;
     procedure Advertise(Want: Boolean);
@@ -102,7 +104,7 @@ end;
 function TApp.OnCommand(const Line: string): string;
 var
   Changed: Boolean;
-  Value: string;
+  Value, Previous, Why: string;
   I: Integer;
 begin
   { "freeze P" holds every animation at progress P, so tests can look at it;
@@ -122,9 +124,23 @@ begin
     Dirty := True;
     Exit('ok'#10);
   end;
+  Previous := Paths[piCubeImage];
   Result := Command(Line, Changed);
+  if Changed and (Trim(Line) <> 'reload') and (Paths[piCubeImage] <> Previous) then
+  begin
+    { just chosen: if it cannot be shown, say so and keep the old one }
+    FpAlarm(PictureSeconds);
+    Why := Render.SetBackdrop(Paths[piCubeImage]);
+    if Why <> '' then
+    begin
+      Paths[piCubeImage] := Previous;
+      Changed := False;
+      Result := 'err ' + StringReplace(Why, #10, ' ', [rfReplaceAll]) + #10;
+    end;
+  end;
   if Trim(Line) = 'reload' then
   begin
+    UseBackdrop;
     LoadRules;
     Wins.KindsStale;
     FocusStale := True;
@@ -134,6 +150,19 @@ begin
     Dirty := True;
     if (Values[siCubeTime] > 0) <> CubeAdvertised then Advertise(Values[siCubeTime] > 0);
   end;
+end;
+
+{ The picture named in the config file. A bad one is reported and left named,
+  so that "save" does not drop it }
+procedure TApp.UseBackdrop;
+var
+  Why: string;
+begin
+  FpAlarm(PictureSeconds);    { the main loop sets the watchdog back }
+  Why := Render.SetBackdrop(Paths[piCubeImage]);
+  if Why = '' then Exit;
+  Log(Why);
+  Render.SetBackdrop('');
 end;
 
 function TApp.RootValue(Atom: TAtom; Default: Integer): Integer;
@@ -551,6 +580,7 @@ begin
   Dirty := True;
   Frozen := -1;
   LoadConfig;
+  UseBackdrop;
   LoadRules;
   { only now that this display is ours may a leftover socket be replaced }
   Server := TServer.Create(SocketPath, @OnCommand);
@@ -803,7 +833,8 @@ var
 begin
   Line := '';
   for I := 2 to ParamCount do Line := Line + ParamStr(I) + ' ';
-  if not Request(SocketPath, Trim(Line), Reply) then Die('no tiecomp is answering on ' + SocketPath);
+  { longer than the panel's polls: choosing a picture means reading it }
+  if not Request(SocketPath, Trim(Line), Reply, 15000) then Die('no tiecomp is answering on ' + SocketPath);
   Write(Reply);
   if Pos('err ', Reply) = 1 then Result := 1 else Result := 0;
 end;
